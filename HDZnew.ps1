@@ -4129,7 +4129,10 @@ function Get-PistasArchivoHdz($rutaVideo) {
             $subs += [PSCustomObject]@{ Tipo = "Sub"; CodLang = $cod; NomLang = $nom; IsForced = [bool]$forzado; Format = "$($p.Format)" }
         }
     }
-    if ($audios.Count -gt 0) { $audios = @(Format-Audios $audios) }
+    # Format-Audios ya devuelve la lista envuelta (return ,@(...)): sin @() de más. Con @() quedaba una
+    # lista dentro de otra y, con 2+ audios, la etiqueta automática veía «Castellano Inglés» como un solo
+    # idioma: no encontraba el castellano y ponía VOSE (Solo renombrar, 1.57).
+    if ($audios.Count -gt 0) { $audios = Format-Audios $audios }
     return [PSCustomObject]@{ Audios = $audios; Subs = $subs }
 }
 

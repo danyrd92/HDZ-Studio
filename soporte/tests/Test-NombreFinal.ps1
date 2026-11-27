@@ -10,7 +10,7 @@ $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'HDZnew
 . (Join-Path $root 'HDZ-Core.ps1')
 $dictNode=$ast.Find({param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and "$($n.Left)" -eq '$dictIdiomas'},$true)
 . ([scriptblock]::Create($dictNode.Extent.Text))
-foreach($name in @('Get-LanguageName','Get-LanguageCode','Get-PesoIdioma','Format-Audios','Get-AudioParaNombreHdz','Get-EtiquetaIdiomaAuto','Resolve-EtiquetaIdioma','Get-CodecTagHdz','Get-NombreFinalHdz','Test-TituloSubCompleto')){
+foreach($name in @('Get-LanguageName','Get-LanguageCode','Get-PesoIdioma','Format-Audios','Get-AudioParaNombreHdz','Get-EtiquetaIdiomaAuto','Resolve-EtiquetaIdioma','Get-CodecTagHdz','Get-NombreFinalHdz','Test-TituloSubCompleto','Get-MediainfoJson','Get-PistasArchivoHdz')){
     $node=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
     Assert $node "Falta la función $name"
     . ([scriptblock]::Create($node.Extent.Text))
@@ -82,6 +82,19 @@ $srt=Join-Path $testRoot 'subs.srt'
 & $ff -v error -f lavfi -i 'color=c=blue:s=160x90:r=24:d=2' -f lavfi -i 'sine=frequency=440:duration=2' -i $srt -map 0:v -map 1:a -map 2:s -c:v libx264 -preset ultrafast -c:a ac3 -c:s srt -metadata:s:a:0 language=kor -metadata:s:s:0 language=spa -metadata:s:s:0 'title=Castellano Completos ASS' -disposition:s:0 forced -shortest $fuente
 Assert ($LASTEXITCODE -eq 0) 'No se pudo crear el vídeo de prueba'
 $hashFuente=(Get-FileHash -LiteralPath $fuente).Hash
+
+# Lectura de pistas de «tal cual» con DOS audios (castellano + inglés) y subs castellanos completos:
+# no lleva VOSE. En 1.57 la lista de audios quedaba dentro de otra lista y la etiqueta automática
+# veía «Castellano Inglés» como un solo idioma -> VOSE en una serie doblada (Noche de Paz).
+$env:PATH="$(Join-Path $root 'bin');$env:PATH"; $cacheMediainfo=@{}
+$dual=Join-Path $testRoot 'dual.mkv'
+& $ff -v error -f lavfi -i 'color=c=blue:s=160x90:r=24:d=1' -f lavfi -i 'sine=frequency=440:duration=1' -f lavfi -i 'sine=frequency=660:duration=1' -i $srt -map 0:v -map 1:a -map 2:a -map 3:s -c:v libx264 -preset ultrafast -c:a eac3 -ac 6 -c:s srt -metadata:s:a:0 language=spa -metadata:s:a:0 'title=Castellano DD+ 5.1' -metadata:s:a:1 language=eng -metadata:s:a:1 'title=Inglés DD+ 5.1' -metadata:s:s:0 language=spa -metadata:s:s:0 'title=Castellano Completos' -shortest $dual
+Assert ($LASTEXITCODE -eq 0) 'No se pudo crear el vídeo de dos audios'
+$pistasDual=Get-PistasArchivoHdz $dual
+Assert (@($pistasDual.Audios).Count -eq 2 -and @($pistasDual.Audios)[0].NomLang -eq 'Castellano') "Audios mal leídos: $(@($pistasDual.Audios).Count) elemento(s)"
+Assert ((Resolve-EtiquetaIdioma 'AUTO' $pistasDual.Audios $pistasDual.Subs) -eq '') 'Castellano + inglés con subs castellanos no debe llevar VOSE'
+Assert ((Get-AudioParaNombreHdz $pistasDual.Audios) -eq 'DD+ 5.1') "Audio del nombre en tal cual: '$(Get-AudioParaNombreHdz $pistasDual.Audios)'"
+Remove-Item -LiteralPath $dual -Force
 $env:HDZ_GUI_TEST='1'; $env:HDZ_GUI_TEST_DIR=$testRoot
 $env:HDZ_HISTORY_TEST_DIR=Join-Path $testRoot 'history'
 try {
