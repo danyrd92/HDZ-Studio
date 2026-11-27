@@ -4805,6 +4805,15 @@ foreach ($grupo in $grupos) {
         # Auto-Detección de Episodio (con override POR ARCHIVO desde la GUI: permite indicar varios
         # episodios en un mismo vídeo —S01E01-E02— y numerar por orden, sin preguntar en consola).
         $serieTag = ""
+        # Red de seguridad: proyecto marcado como PELÍCULA pero el vídeo lleva S01E03/1x03 en el nombre.
+        # Se renombraría sin capítulo y los episodios de una temporada chocarían entre sí («(2)»,
+        # «(3)»…). La GUI ya lo bloquea; si aun así llega, este archivo se salta sin tocarlo.
+        if (-not $esSerie) {
+            $baseEp = ($archivoPrincipal.BaseName -replace "[._]", " ")
+            if ($baseEp -match "(?i)\bS\d{1,3}\s?E\d{1,4}\b" -or $baseEp -match "(?i)\b\d{1,2}x\d{2,4}\b") {
+                throw "El nombre lleva número de episodio («$($Matches[0])») pero el proyecto no está marcado como serie. No se toca el archivo para no perder el capítulo: activa «Es una serie» y vuelve a lanzarlo."
+            }
+        }
         if ($esSerie) {
             $nmEp = $archivoPrincipal.Name
             $epMap = Get-CfgGui "EpisodiosPorArchivo"

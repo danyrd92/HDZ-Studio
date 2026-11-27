@@ -3586,6 +3586,13 @@ function Formatear-ListaEpisodiosGui($prefijo, $lista) {
     return "$prefijo" + ($eps -join "-")
 }
 
+# ¿El nombre lleva un código de episodio inequívoco (S01E03 / 1x03)? Es el mismo criterio con el que
+# Sugerir-Proyecto activa «Es una serie». Más estricto que Detectar-EpisodioGui (que acepta «E03» o un
+# número inicial) para no confundir películas: sirve para avisar si se lanza con la serie apagada.
+function Test-NombreConEpisodio($nombre) {
+    $base = ([System.IO.Path]::GetFileNameWithoutExtension("$nombre") -replace "[._]", " ")
+    return ($base -match "(?i)\bS\d{1,3}\s?E\d{1,4}\b" -or $base -match "(?i)\b\d{1,2}x\d{2,4}\b")
+}
 function Detectar-EpisodioGui($nombre) {
     # Espejo simplificado de Detectar-Episodio del motor: "S01E02-E04" / "E02" / "".
     $capturar = {
@@ -8922,6 +8929,17 @@ function Iniciar-Montaje($scope) {
                 Set-Estado "La película «$($script:tabsProy[$i].Principal)» no tiene título. Rellénalo en su pestaña." "error"
                 return
             }
+            # Pestaña con la serie apagada pero vídeos con S01E03 en el nombre: se renombrarían sin
+            # capítulo (y varios episodios acabarían con el mismo nombre). Casi siempre es un descuido.
+            if (-not [bool]$script:tabsProy[$i].Estado.EsSerie) {
+                $conEpTab = @(@($script:tabsProy[$i].Archivos) | Where-Object { $script:seleccion["$_"] -ne $false -and (Test-NombreConEpisodio $_) })
+                if ($conEpTab.Count -gt 0) {
+                    $ui.navProyecto.IsChecked = $true
+                    Cambiar-TabProy $i
+                    Set-Estado "«$($conEpTab[0])» lleva número de episodio pero su pestaña no está marcada como serie: se renombraría sin el capítulo. Activa «Es una serie»." "error"
+                    return
+                }
+            }
             $dAud = $script:tabsProy[$i].Decisiones
             if (-not $talCualOn -and $dAud -and @($dAud.AudioLangsTodos).Count -gt 0 -and @($dAud.AudioLangs).Count -eq 0) {
                 $ui.navProyecto.IsChecked = $true
@@ -8974,6 +8992,19 @@ function Iniciar-Montaje($scope) {
         Set-Estado "No hay ningún archivo seleccionado para procesar." "error"
         $ui.navProyecto.IsChecked = $true
         return
+    }
+    # «Es una serie» apagado con vídeos que llevan S01E03 en el nombre: el motor los renombraría sin
+    # capítulo y varios episodios acabarían con el MISMO nombre («(2)», «(3)»…). Pasó en «Solo
+    # renombrar» con una temporada entera. (En «Cada archivo distinto» se valida por pestaña arriba.)
+    if (-not $remezclaOn -and [bool]$ui.swProyecto.IsChecked -and -not [bool]$ui.swSerie.IsChecked -and
+        "$(Get-ChipValor 'modoLote')" -ne "HETEROGENEO") {
+        $conEp = @($marcadosSel | Where-Object { Test-NombreConEpisodio $_ })
+        if ($conEp.Count -gt 0) {
+            $resto = if ($conEp.Count -gt 1) { " (y $($conEp.Count - 1) más)" } else { "" }
+            Set-Estado "«$($conEp[0])»$resto lleva número de episodio pero «Es una serie» está desactivado: se renombraría sin el capítulo. Actívalo antes de procesar." "error"
+            $ui.navProyecto.IsChecked = $true
+            return
+        }
     }
 
     $cfg = [ordered]@{}
