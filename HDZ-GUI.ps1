@@ -10237,6 +10237,58 @@ function Set-IconoNativo($w) {
         $hSmall = [HdzNative.IconApi]::LoadImage([IntPtr]::Zero, $rutaIco, $IMAGE_ICON, 16, 16, $LR_LOADFROMFILE)
         if ($hBig   -ne [IntPtr]::Zero) { [void][HdzNative.IconApi]::SendMessage($h, $WM_SETICON, [IntPtr]1, $hBig) }
         if ($hSmall -ne [IntPtr]::Zero) { [void][HdzNative.IconApi]::SendMessage($h, $WM_SETICON, [IntPtr]0, $hSmall) }
+        Set-RelanzamientoBarra $h $rutaIco
+    } catch {}
+}
+# Propiedades de relanzamiento de la ventana (barra de tareas). Sin ellas, al ANCLAR la app Windows
+# ancla el ejecutable real del proceso (pwsh.exe) con el icono de PowerShell. Con ellas, el anclaje
+# usa nuestro nombre, HDZ.ico y relanza vía el .vbs (sin consola). El ID se fija el último.
+try {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace HdzNative {
+  [StructLayout(LayoutKind.Sequential, Pack=4)]
+  public struct PKEY { public Guid fmtid; public uint pid; public PKEY(Guid g, uint p){ fmtid=g; pid=p; } }
+  [StructLayout(LayoutKind.Explicit)]
+  public struct PROPVAR { [FieldOffset(0)] public ushort vt; [FieldOffset(8)] public IntPtr p; [FieldOffset(16)] public IntPtr pad; }
+  [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  public interface IPropertyStore {
+    [PreserveSig] int GetCount(out uint c);
+    [PreserveSig] int GetAt(uint i, out PKEY k);
+    [PreserveSig] int GetValue(ref PKEY k, out PROPVAR v);
+    [PreserveSig] int SetValue(ref PKEY k, ref PROPVAR v);
+    [PreserveSig] int Commit();
+  }
+  public static class Relaunch {
+    [DllImport("shell32.dll")] static extern int SHGetPropertyStoreForWindow(IntPtr hwnd, ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out IPropertyStore ps);
+    static readonly Guid FMT = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
+    static void Put(IPropertyStore ps, uint pid, string s) {
+      var k = new PKEY(FMT, pid);
+      var v = new PROPVAR(); v.vt = 31; v.p = Marshal.StringToCoTaskMemUni(s);
+      try { ps.SetValue(ref k, ref v); } finally { Marshal.FreeCoTaskMem(v.p); }
+    }
+    public static void Set(IntPtr hwnd, string appId, string cmd, string icon, string name) {
+      Guid iid = typeof(IPropertyStore).GUID; IPropertyStore ps;
+      if (SHGetPropertyStoreForWindow(hwnd, ref iid, out ps) != 0 || ps == null) return;
+      try {
+        Put(ps, 2, cmd);   // RelaunchCommand
+        Put(ps, 3, icon);  // RelaunchIconResource
+        Put(ps, 4, name);  // RelaunchDisplayNameResource
+        Put(ps, 5, appId); // ID (el último)
+        ps.Commit();
+      } finally { Marshal.ReleaseComObject(ps); }
+    }
+  }
+}
+'@
+} catch {}
+function Set-RelanzamientoBarra([IntPtr]$h, [string]$rutaIco) {
+    try {
+        $vbs = Join-Path $PSScriptRoot "HDZ Studio.vbs"
+        if (-not (Test-Path -LiteralPath $vbs)) { return }
+        $wscript = Join-Path $env:WINDIR "System32\wscript.exe"
+        [HdzNative.Relaunch]::Set($h, "HDZ.Studio", "`"$wscript`" `"$vbs`"", "$rutaIco,0", "HDZ Studio")
     } catch {}
 }
 # Estado del proceso de montaje en curso y de su consola (oculta por defecto).
