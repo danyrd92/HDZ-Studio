@@ -4204,16 +4204,22 @@ function Aplicar-Analisis($filas) {
         # reidentificación (sobrescribe aunque el campo tuviera un valor heredado). Dentro de la
         # misma carpeta NO se fuerza: se respeta lo que hayas escrito a mano.
         $forzar = ($script:carpetaScan -ne $script:carpetaIdentificada)
+        # Remezcla: la identidad es la que pone el usuario. El nombre del vídeo que aporta la imagen
+        # suele ser otra release (otro idioma, sin año): solo RELLENA campos vacíos, nunca los pisa.
+        # Antes, al activar la remezcla, la carpeta pasaba a ser la del vídeo de imagen y se forzaba la
+        # re-identificación: «Servicio de Urgencias (2026)» → «Always on Call ()» (1.57).
+        $soloVacios = [bool]$script:remixScanActivo
+        if ($soloVacios) { $forzar = $false }
         # Título: sobrescribir si se fuerza, o si está vacío, o si aún contiene la última sugerencia.
         $tActual = "$($ui.txtTitulo.Text)"
-        if ($sug.Titulo -and ($forzar -or [string]::IsNullOrWhiteSpace($tActual) -or $tActual -eq $script:tituloAutoVal)) {
+        if ($sug.Titulo -and ($forzar -or [string]::IsNullOrWhiteSpace($tActual) -or (-not $soloVacios -and $tActual -eq $script:tituloAutoVal))) {
             if ($tActual -ne $sug.Titulo) { $cambios += "título" }
             $ui.txtTitulo.Text = $sug.Titulo
             $script:tituloAutoVal = $sug.Titulo
         }
         # Año: mismo criterio. Si la nueva carpeta no aporta año, se limpia el heredado.
         $aActual = "$($ui.txtAno.Text)"
-        if ($forzar -or [string]::IsNullOrWhiteSpace($aActual) -or $aActual -eq $script:anoAutoVal) {
+        if ($forzar -or [string]::IsNullOrWhiteSpace($aActual) -or (-not $soloVacios -and $aActual -eq $script:anoAutoVal)) {
             if ($aActual -ne "$($sug.Ano)") { if ($sug.Ano) { $cambios += "año" } }
             $ui.txtAno.Text = "$($sug.Ano)"
             $script:anoAutoVal = "$($sug.Ano)"

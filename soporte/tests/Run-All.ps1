@@ -59,6 +59,7 @@ if($IncludeMontaje){& pwsh -NoProfile -STA -File (Join-Path $PSScriptRoot 'Test-
 & pwsh -NoProfile -STA -File (Join-Path $PSScriptRoot 'Test-EpisodiosAlLanzar.ps1');if($LASTEXITCODE -ne 0){throw 'Falló la numeración automática de episodios al lanzar'}
 & pwsh -NoProfile -STA -File (Join-Path $PSScriptRoot 'Test-CarpetaInicial.ps1');if($LASTEXITCODE -ne 0){throw 'La carpeta de vídeos no arranca vacía'}
 & pwsh -NoProfile -STA -File (Join-Path $PSScriptRoot 'Test-NombreFinal.ps1');if($LASTEXITCODE -ne 0){throw 'Falló el nombrado HDZ (códec, VOSE/Latino) o el modo tal cual'}
+& pwsh -NoProfile -STA -File (Join-Path $PSScriptRoot 'Test-RemezclaIdentidad.ps1');if($LASTEXITCODE -ne 0){throw 'La remezcla pisa el título/año de Identidad'}
 & pwsh -NoProfile -STA -File (Join-Path $PSScriptRoot 'Test-SerieEpisodios.ps1');if($LASTEXITCODE -ne 0){throw 'Falló la subida de series por episodios'}
 & node (Join-Path $PSScriptRoot 'test_web_serie.cjs');if($LASTEXITCODE -ne 0){throw 'Falló la serie por episodios en la web'}
 & node (Join-Path $PSScriptRoot 'test_responsiveness.cjs');if($LASTEXITCODE -ne 0){throw 'Falló la estabilidad de los controles web'}
