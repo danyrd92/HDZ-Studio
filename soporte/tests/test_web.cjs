@@ -117,6 +117,9 @@ const state={online:true,responsive:true,data:{protocol:2,session:'synthetic-ses
           document.getElementById('sec-'+section).appendChild(marker);
         },section);
         await page.waitForTimeout(200); // Finish the section's 160 ms entrance animation.
+        // Under load 200 ms may pass before the browser paints: wait for two real frames so the
+        // ResizeObserver has delivered and the reserved space is settled before measuring.
+        await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
         await page.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight));
         const layout=await page.evaluate(()=>({
           marker:document.getElementById('bottom-test-marker').getBoundingClientRect().bottom,

@@ -663,17 +663,20 @@ document.addEventListener('click',e=>{
 const bottomDock=document.querySelector('.dock');
 const bottomTabs=document.querySelector('.tabs');
 let bottomLayoutFrame=0;
+function measureBottomSpace(){
+  const cover=Math.ceil(Math.max(0,...[bottomDock,bottomTabs].map(el=>
+    el&&el.getClientRects().length?innerHeight-el.getBoundingClientRect().top:0)));
+  document.documentElement.style.setProperty('--bottom-cover',cover+'px');
+}
 function reserveBottomSpace(){
   if(bottomLayoutFrame)return;
-  bottomLayoutFrame=requestAnimationFrame(()=>{
-    bottomLayoutFrame=0;
-    const cover=Math.ceil(Math.max(0,...[bottomDock,bottomTabs].map(el=>
-      el&&el.getClientRects().length?innerHeight-el.getBoundingClientRect().top:0)));
-    document.documentElement.style.setProperty('--bottom-cover',cover+'px');
-  });
+  bottomLayoutFrame=requestAnimationFrame(()=>{bottomLayoutFrame=0;measureBottomSpace();});
 }
 if(typeof ResizeObserver!=='undefined'){
-  const bottomObserver=new ResizeObserver(reserveBottomSpace);
+  /* El observador llega ya con la maquetación hecha: medir aquí mismo, en el mismo
+     fotograma. Pasarlo a requestAnimationFrame retrasaba la reserva un fotograma más y,
+     con el equipo cargado, el final de la página quedaba un momento bajo el panel. */
+  const bottomObserver=new ResizeObserver(measureBottomSpace);
   [bottomDock,bottomTabs].forEach(el=>{if(el)bottomObserver.observe(el)});
 }else{
   new MutationObserver(reserveBottomSpace).observe(bottomDock,{childList:true,subtree:true,characterData:true,attributes:true});
