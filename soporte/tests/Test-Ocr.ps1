@@ -73,7 +73,40 @@ try {
     $b = [IO.File]::ReadAllBytes($srt)
     Assert ($b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF) 'El SRT debe ir en UTF-8 con BOM.'
 
-    # --- 7. Sin conexión: termina con error, sin SRT y sin quedarse reintentando -----------
+    # --- 7. VobSub sintético (.idx + .sub con un SPU en un paquete MPEG-PS) ----------------
+    # Imagen 4x2 entrelazada: fila superior 4 px color 1; inferior 2 px transparentes + 2 color 1.
+    $spu = [byte[]]@(0, 36, 0, 6, 0x11, 0x89) +
+        [byte[]]@(0, 0, 0, 30, 0x03, 0x00, 0x10, 0x04, 0x00, 0xF0, 0x05, 0x06, 0x40, 0x67, 0x38, 0x43, 0x85, 0x06, 0, 4, 0, 5, 0x01, 0xFF) +
+        [byte[]]@(0, 220, 0, 30, 0x02, 0xFF)   # fin: 220 x 1024/90000 s = 2503 ms
+    Assert ($spu.Length -eq 36) "SPU de prueba mal montado ($($spu.Length) bytes)."
+    $pack = [byte[]]@(0, 0, 1, 0xBA, 0x44, 0, 4, 0, 4, 1, 1, 0x89, 0xC3, 0xF8)
+    $pes = [byte[]]@(0, 0, 1, 0xBD, 0, 40, 0x81, 0x00, 0x00, 0x20) + $spu
+    $vobSub = Join-Path $testRoot 'Peli_sub_7_eng.sub'
+    [IO.File]::WriteAllBytes($vobSub, [byte[]]($pack + $pes))
+    [IO.File]::WriteAllText([IO.Path]::ChangeExtension($vobSub, '.idx'), "# VobSub index file, v7 (do not modify this line!)`nsize: 720x576`npalette: 000000, f0f0f0, cccccc, 999999, 3333fa, 1111bb, fa3333, bb1111, 33fa33, 11bb11, fafa33, bbbb11, fa33fa, bb11bb, 33fafa, 11bbbb`n`nid: en, index: 0`ntimestamp: 00:00:01:000, filepos: 000000000`n")
+    $vc = [HdzOcr.LectorVobSub]::Leer([IO.Path]::ChangeExtension($vobSub, '.idx'))
+    Assert ($vc.Count -eq 1) "VobSub: se esperaba 1 subtítulo (salen $($vc.Count))."
+    Assert ($vc[0].InicioMs -eq 1000 -and $vc[0].FinMs -eq 3503) "VobSub: tiempos $($vc[0].InicioMs)-$($vc[0].FinMs)."
+    Assert ($vc[0].Imagen.Ancho -eq 4 -and $vc[0].Imagen.Alto -eq 2) "VobSub: imagen $($vc[0].Imagen.Ancho)x$($vc[0].Imagen.Alto)."
+    $vp = $vc[0].Imagen.Rgba
+    Assert ($vp[3] -eq 255 -and $vp[0] -eq 0xF0) 'VobSub: el primer píxel debería ser el color 1 de la paleta, opaco.'
+    Assert ($vp[4 * 4 + 3] -eq 0 -and $vp[6 * 4 + 3] -eq 255) 'VobSub: la fila inferior (campo impar) está mal decodificada.'
+
+    # --- 8. Guiones de diálogo vistos en la imagen y letras cirílicas ------------------------
+    $g = [HdzOcr.Imagen]::new(60, 50)
+    function Set-Claro($img, $x0, $x1, $y0, $y1) { for ($y = $y0; $y -le $y1; $y++) { for ($x = $x0; $x -le $x1; $x++) { $q = ($y * $img.Ancho + $x) * 4; $img.Rgba[$q] = 240; $img.Rgba[$q + 1] = 240; $img.Rgba[$q + 2] = 240; $img.Rgba[$q + 3] = 255 } } }
+    Set-Claro $g 0 7 10 13; Set-Claro $g 12 59 2 21      # fila 1: guion (8x4 a media altura) + texto
+    Set-Claro $g 0 3 30 49; Set-Claro $g 12 59 30 49     # fila 2: palo vertical (no es guion) + texto
+    $filas = @([HdzOcr.Guiones]::Detectar($g))
+    Assert ($filas.Count -eq 2 -and $filas[0] -and -not $filas[1]) "Detección de guiones: $($filas -join ',')."
+    Assert ([HdzOcr.Guiones]::Ajustar("Where is it?`nThis way.", $g, 'en') -eq "- Where is it?`nThis way.") 'No se añadió el guion visto en la imagen.'
+    Assert ([HdzOcr.Guiones]::Ajustar("Una sola línea", $g, 'es') -eq 'Una sola línea') 'Con distinto número de filas no debe tocarse el texto.'
+    Assert ([HdzOcr.Ocr]::Pulir("-Hello`n- Hi", 'en') -eq "- Hello`n- Hi") 'Guion de diálogo en inglés: con espacio.'
+    Assert ([HdzOcr.Ocr]::Pulir("- Hola`n-Adiós", 'es') -eq "-Hola`n-Adiós") 'Guion de diálogo en castellano: pegado.'
+    Assert ([HdzOcr.Ocr]::Pulir("a c$([char]0x43E)$([char]0x440)", 'en') -eq 'a cop') 'Letras cirílicas en un texto inglés sin corregir.'
+    Assert ([HdzOcr.Ocr]::Pulir("$([char]0x434)$([char]0x430)", 'ru') -eq "$([char]0x434)$([char]0x430)") 'En ruso no deben tocarse las letras cirílicas.'
+
+    # --- 9. Sin conexión: termina con error, sin SRT y sin quedarse reintentando -----------
     $endpointReal = [HdzOcr.ClienteLens]::Endpoint
     try {
         [HdzOcr.ClienteLens]::Endpoint = 'http://127.0.0.1:9/'   # puerto cerrado: conexión rechazada

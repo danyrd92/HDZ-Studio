@@ -151,8 +151,12 @@ namespace HdzOcr
                 p = s + tam;
             }
             if (abierto != null) { abierto.FinMs = abierto.InicioMs + 3000; cues.Add(abierto); }
+            return Consolidar(cues);
+        }
 
-            // Fusiona repeticiones (puntos de adquisición): misma imagen pegada a la anterior.
+        // Fusiona repeticiones (misma imagen pegada a la anterior), quita duraciones nulas y numera.
+        internal static List<Cue> Consolidar(List<Cue> cues)
+        {
             var res = new List<Cue>();
             foreach (var c in cues)
             {
@@ -242,7 +246,7 @@ namespace HdzOcr
             return r;
         }
 
-        static Imagen RecortarTransparente(Imagen s)
+        internal static Imagen RecortarTransparente(Imagen s)
         {
             int x0 = s.Ancho, y0 = s.Alto, x1 = -1, y1 = -1;
             for (int y = 0; y < s.Alto; y++)
@@ -252,7 +256,7 @@ namespace HdzOcr
             return Recortar(s, x0, y0, x1 - x0 + 1, y1 - y0 + 1);
         }
 
-        static ulong Huella(Imagen img)
+        internal static ulong Huella(Imagen img)
         {
             ulong h = 14695981039346656037UL;
             h = (h ^ (ulong)img.Ancho) * 1099511628211UL; h = (h ^ (ulong)img.Alto) * 1099511628211UL;
@@ -261,6 +265,192 @@ namespace HdzOcr
         }
     }
 
+    // ------------------------------------------------------------------ lector VobSub (.idx + .sub)
+    // El .idx (texto) trae tamaño, paleta de 16 colores y, por subtítulo, su tiempo y la posición
+    // en el .sub. El .sub es un flujo MPEG-PS: cada subtítulo es un paquete SPU (DVD) repartido
+    // en uno o varios PES privados (0xBD), con su imagen RLE entrelazada y sus órdenes de control.
+    public static class LectorVobSub
+    {
+        sealed class Entrada { public long Ms; public long Pos; }
+
+        public static List<Cue> Leer(string ruta)
+        {
+            string idx = Path.ChangeExtension(ruta, ".idx"), sub = Path.ChangeExtension(ruta, ".sub");
+            if (!File.Exists(idx)) throw new FileNotFoundException("Falta el índice VobSub", idx);
+            if (!File.Exists(sub)) throw new FileNotFoundException("Falta el archivo VobSub .sub", sub);
+            var paleta = new uint[16];
+            for (int i = 0; i < 16; i++) paleta[i] = 0xFFFFFF;
+            var entradas = new List<Entrada>();
+            long retraso = 0; bool primerId = false, otroId = false;
+            var rxTiempo = new Regex(@"^timestamp:\s*(-)?(\d+):(\d+):(\d+):(\d+),\s*filepos:\s*([0-9a-fA-F]+)");
+            var rxRetraso = new Regex(@"^delay:\s*(-)?(\d+):(\d+):(\d+):(\d+)");
+            foreach (var linea0 in File.ReadAllLines(idx))
+            {
+                var linea = linea0.Trim();
+                if (linea.StartsWith("palette:", StringComparison.OrdinalIgnoreCase))
+                {
+                    var cols = linea.Substring(8).Split(',');
+                    for (int i = 0; i < cols.Length && i < 16; i++)
+                    {
+                        uint v; if (uint.TryParse(cols[i].Trim(), System.Globalization.NumberStyles.HexNumber, null, out v)) paleta[i] = v & 0xFFFFFF;
+                    }
+                }
+                else if (linea.StartsWith("id:", StringComparison.OrdinalIgnoreCase)) { if (primerId) otroId = true; primerId = true; }
+                else if (otroId) continue; // solo la primera pista del índice (mkvextract escribe una)
+                else if (linea.StartsWith("delay:", StringComparison.OrdinalIgnoreCase))
+                {
+                    var m = rxRetraso.Match(linea);
+                    if (m.Success) retraso += (m.Groups[1].Success ? -1 : 1) * Ms(m);
+                }
+                else if (linea.StartsWith("timestamp:", StringComparison.OrdinalIgnoreCase))
+                {
+                    var m = rxTiempo.Match(linea);
+                    if (m.Success)
+                        entradas.Add(new Entrada { Ms = (m.Groups[1].Success ? -1 : 1) * Ms(m) + retraso, Pos = Convert.ToInt64(m.Groups[6].Value, 16) });
+                }
+            }
+
+            byte[] d = File.ReadAllBytes(sub);
+            var cues = new List<Cue>();
+            for (int i = 0; i < entradas.Count; i++)
+            {
+                var e = entradas[i];
+                byte[] spu = LeerSpu(d, e.Pos);
+                if (spu == null) continue;
+                Cue c = DecodificarSpu(spu, paleta, e.Ms);
+                if (c == null) continue;
+                long siguiente = i + 1 < entradas.Count ? entradas[i + 1].Ms : long.MaxValue;
+                if (c.FinMs < 0 || c.FinMs > siguiente) c.FinMs = siguiente == long.MaxValue ? c.InicioMs + 3000 : siguiente;
+                cues.Add(c);
+            }
+            return LectorPgs.Consolidar(cues);
+        }
+
+        static long Ms(Match m)
+        {
+            return ((long.Parse(m.Groups[2].Value) * 60 + long.Parse(m.Groups[3].Value)) * 60 + long.Parse(m.Groups[4].Value)) * 1000 + long.Parse(m.Groups[5].Value);
+        }
+
+        // Junta los trozos del SPU que empieza en "pos" recorriendo los paquetes MPEG-PS.
+        static byte[] LeerSpu(byte[] d, long pos)
+        {
+            int p = (int)pos; int idSub = -1; int total = -1;
+            var ms = new MemoryStream();
+            while (p + 6 <= d.Length && (total < 0 || ms.Length < total))
+            {
+                if (d[p] != 0 || d[p + 1] != 0 || d[p + 2] != 1) { p++; continue; }
+                int codigo = d[p + 3];
+                if (codigo == 0xBA)
+                {
+                    if ((d[p + 4] & 0xC0) == 0x40) p += 14 + (d[p + 13] & 7); else p += 12; // MPEG-2 / MPEG-1
+                    continue;
+                }
+                if (codigo == 0xB9) break; // fin de programa
+                int largo = (d[p + 4] << 8) | d[p + 5];
+                int fin = p + 6 + largo;
+                if (fin > d.Length) break;
+                if (codigo == 0xBD)
+                {
+                    int q = p + 6;
+                    if ((d[q] & 0xC0) == 0x80) q += 3 + d[q + 2];           // cabecera PES MPEG-2
+                    else { while (q < fin && d[q] == 0xFF) q++; if ((d[q] & 0xC0) == 0x40) q += 2; if ((d[q] & 0xF0) == 0x20) q += 5; else if ((d[q] & 0xF0) == 0x30) q += 10; else q++; }
+                    if (q < fin)
+                    {
+                        int sid = d[q];
+                        if (idSub < 0) idSub = sid;
+                        if (sid == idSub)
+                        {
+                            ms.Write(d, q + 1, fin - q - 1);
+                            if (total < 0 && ms.Length >= 2) { var b = ms.GetBuffer(); total = (b[0] << 8) | b[1]; }
+                        }
+                    }
+                }
+                p = fin;
+            }
+            if (total <= 4 || ms.Length < total) return null;
+            var r = new byte[total]; Buffer.BlockCopy(ms.GetBuffer(), 0, r, 0, total);
+            return r;
+        }
+
+        static Cue DecodificarSpu(byte[] s, uint[] paleta, long inicioMs)
+        {
+            int ctrl = (s[2] << 8) | s[3];
+            int[] col = { 0, 1, 2, 3 }; int[] alfa = { 0, 15, 15, 15 };
+            int x1 = 0, x2 = -1, y1 = 0, y2 = -1, offTop = -1, offBot = -1;
+            long ini = -1, fin = -1; bool forzado = false;
+            int seq = ctrl, vueltas = 0;
+            while (seq + 4 <= s.Length && vueltas++ < 64)
+            {
+                long retraso = ((s[seq] << 8) | s[seq + 1]) * 1024L / 90; // unidades de 1024/90000 s
+                int siguiente = (s[seq + 2] << 8) | s[seq + 3];
+                int p = seq + 4;
+                while (p < s.Length)
+                {
+                    int cmd = s[p++];
+                    if (cmd == 0xFF) break;
+                    else if (cmd == 0x00) { forzado = true; if (ini < 0) ini = retraso; }
+                    else if (cmd == 0x01) { if (ini < 0) ini = retraso; }
+                    else if (cmd == 0x02) { fin = retraso; }
+                    else if (cmd == 0x03 && p + 2 <= s.Length) { col[3] = s[p] >> 4; col[2] = s[p] & 15; col[1] = s[p + 1] >> 4; col[0] = s[p + 1] & 15; p += 2; }
+                    else if (cmd == 0x04 && p + 2 <= s.Length) { alfa[3] = s[p] >> 4; alfa[2] = s[p] & 15; alfa[1] = s[p + 1] >> 4; alfa[0] = s[p + 1] & 15; p += 2; }
+                    else if (cmd == 0x05 && p + 6 <= s.Length)
+                    {
+                        x1 = (s[p] << 4) | (s[p + 1] >> 4); x2 = ((s[p + 1] & 15) << 8) | s[p + 2];
+                        y1 = (s[p + 3] << 4) | (s[p + 4] >> 4); y2 = ((s[p + 4] & 15) << 8) | s[p + 5]; p += 6;
+                    }
+                    else if (cmd == 0x06 && p + 4 <= s.Length) { offTop = (s[p] << 8) | s[p + 1]; offBot = (s[p + 2] << 8) | s[p + 3]; p += 4; }
+                    else if (cmd == 0x07 && p + 2 <= s.Length) { p += (s[p] << 8) | s[p + 1]; } // cambio de color por zonas: se ignora
+                    else break; // orden desconocida: no se puede seguir leyendo esta secuencia
+                }
+                if (siguiente == seq || siguiente <= 0 || siguiente >= s.Length) break;
+                seq = siguiente;
+            }
+            int w = x2 - x1 + 1, h = y2 - y1 + 1;
+            if (w <= 0 || h <= 0 || w > 4096 || h > 4096 || offTop < 0 || offBot < 0) return null;
+            var img = new Imagen(w, h);
+            var rgba = new uint[4];
+            for (int i = 0; i < 4; i++)
+            {
+                uint rgb = paleta[col[i] & 15];
+                rgba[i] = (rgb << 8) | (uint)(alfa[i] * 17);
+            }
+            Campo(s, offTop, 0, img, rgba);
+            Campo(s, offBot, 1, img, rgba);
+            var recortada = LectorPgs.RecortarTransparente(img);
+            if (recortada == null) return null;
+            return new Cue
+            {
+                InicioMs = inicioMs + Math.Max(0, ini), FinMs = fin >= 0 ? inicioMs + fin : -1,
+                Forzado = forzado, Imagen = recortada, Huella = LectorPgs.Huella(recortada)
+            };
+        }
+
+        // RLE por nibbles de un campo (filas pares o impares). Cada código: 1 a 4 nibbles,
+        // longitud = código >> 2 y color = código & 3; longitud 0 = hasta el final de la fila.
+        static void Campo(byte[] s, int offset, int primeraFila, Imagen img, uint[] rgba)
+        {
+            int nib = offset * 2, limite = s.Length * 2;
+            Func<int> leer = () => { if (nib >= limite) return -1; int b = s[nib >> 1]; int v = (nib & 1) == 0 ? b >> 4 : b & 15; nib++; return v; };
+            for (int y = primeraFila; y < img.Alto; y += 2)
+            {
+                int x = 0;
+                while (x < img.Ancho)
+                {
+                    int v = leer(); if (v < 0) return;
+                    if (v < 0x4) { v = (v << 4) | leer(); if (v < 0x10) { v = (v << 4) | leer(); if (v < 0x40) v = (v << 4) | leer(); } }
+                    int n = v >> 2, color = v & 3;
+                    if (n == 0) n = img.Ancho - x;
+                    uint c = rgba[color];
+                    for (int k = 0; k < n && x < img.Ancho; k++, x++)
+                    {
+                        int q = (y * img.Ancho + x) * 4;
+                        img.Rgba[q] = (byte)(c >> 24); img.Rgba[q + 1] = (byte)(c >> 16); img.Rgba[q + 2] = (byte)(c >> 8); img.Rgba[q + 3] = (byte)c;
+                    }
+                }
+                if ((nib & 1) != 0) nib++; // cada fila empieza en byte entero
+            }
+        }
+    }
     // ------------------------------------------------------------------ PNG para el OCR
     public static class Png
     {
@@ -286,9 +476,10 @@ namespace HdzOcr
         static void Be(Stream s, uint v) { s.WriteByte((byte)(v >> 24)); s.WriteByte((byte)(v >> 16)); s.WriteByte((byte)(v >> 8)); s.WriteByte((byte)v); }
 
         // Texto claro sobre negro, con margen y como mucho 1200 px por lado (límite práctico de Lens).
+        public static int Margen = 16;
         public static byte[] ParaOcr(Imagen img, out int ancho, out int alto)
         {
-            const int margen = 16, maximo = 1200;
+            int margen = Margen; const int maximo = 1200;
             double esc = Math.Min(1.0, Math.Min((double)(maximo - 2 * margen) / img.Ancho, (double)(maximo - 2 * margen) / img.Alto));
             int iw = Math.Max(1, (int)(img.Ancho * esc)), ih = Math.Max(1, (int)(img.Alto * esc));
             ancho = iw + 2 * margen; alto = ih + 2 * margen;
@@ -419,6 +610,7 @@ namespace HdzOcr
         static string Interpretar(byte[] b)
         {
             var lineas = new List<Linea>();
+            var todas = new List<Ocr.Palabra>(); bool cajasCompletas = true;
             foreach (var top in PbR.Campos(b))
             {
                 if (top.Num != 2 || top.Datos == null) continue;
@@ -433,28 +625,24 @@ namespace HdzOcr
                     {
                         if (x.Num == 1 && x.Datos != null)
                         {
-                            string txt = "", sep = null;
+                            string txt = "", sep = null; double[] caja = null;
                             foreach (var wf in PbR.Campos(x.Datos))
                             {
                                 if (wf.Num == 2 && wf.Datos != null) txt = Encoding.UTF8.GetString(wf.Datos);
                                 else if (wf.Num == 3 && wf.Datos != null) sep = Encoding.UTF8.GetString(wf.Datos);
+                                else if (wf.Num == 4 && wf.Datos != null) caja = Caja(wf.Datos);
                             }
                             palabras.Add(new KeyValuePair<string, string>(txt, sep));
+                            if (txt.Length > 0)
+                            {
+                                if (caja == null) cajasCompletas = false;
+                                else todas.Add(new Ocr.Palabra { Texto = txt, Sep = sep ?? " ", Cx = caja[0], Cy = caja[1], Alto = caja[2] });
+                            }
                         }
                         else if (x.Num == 2 && x.Datos != null)
                         {
-                            foreach (var g in PbR.Campos(x.Datos)) if (g.Num == 1 && g.Datos != null)
-                            {
-                                double cx = 0, cy = 0, hh = 0; int tipo = 0;
-                                foreach (var bb in PbR.Campos(g.Datos))
-                                {
-                                    if (bb.Tipo == 5 && bb.Num == 1) cx = PbR.Float(bb);
-                                    else if (bb.Tipo == 5 && bb.Num == 2) cy = PbR.Float(bb);
-                                    else if (bb.Tipo == 5 && bb.Num == 4) hh = PbR.Float(bb);
-                                    else if (bb.Num == 6 && bb.Tipo == 0) tipo = (int)bb.Valor;
-                                }
-                                if (tipo == 1) { l.Cx = cx; l.Cy = cy; l.Alto = hh; l.Caja = true; }
-                            }
+                            var cl = Caja(x.Datos);
+                            if (cl != null) { l.Cx = cl[0]; l.Cy = cl[1]; l.Alto = cl[2]; l.Caja = true; }
                         }
                     }
                     for (int i = 0; i < palabras.Count; i++)
@@ -466,7 +654,28 @@ namespace HdzOcr
                     if (l.Texto.Length > 0) lineas.Add(l);
                 }
             }
+            // Con la posición de cada palabra se reconstruyen las filas igual que en el motor
+            // Standalone; si Lens no la da, se ordenan sus propias líneas.
+            if (cajasCompletas && todas.Count > 0) return Ocr.Filas(todas);
             return string.Join("\n", OrdenLectura(lineas));
+        }
+
+        // Geometría > caja normalizada: (centro x, centro y, alto), o null si no viene normalizada.
+        static double[] Caja(byte[] geometria)
+        {
+            foreach (var g in PbR.Campos(geometria)) if (g.Num == 1 && g.Datos != null)
+            {
+                double cx = 0, cy = 0, hh = 0; int tipo = 0;
+                foreach (var bb in PbR.Campos(g.Datos))
+                {
+                    if (bb.Tipo == 5 && bb.Num == 1) cx = PbR.Float(bb);
+                    else if (bb.Tipo == 5 && bb.Num == 2) cy = PbR.Float(bb);
+                    else if (bb.Tipo == 5 && bb.Num == 4) hh = PbR.Float(bb);
+                    else if (bb.Num == 6 && bb.Tipo == 0) tipo = (int)bb.Valor;
+                }
+                if (tipo == 1) return new[] { cx, cy, hh };
+            }
+            return null;
         }
 
         // Lens a veces devuelve los trozos de un subtítulo de dos líneas intercalados. Con las
@@ -481,6 +690,65 @@ namespace HdzOcr
                 if (fila != null) fila.Add(l); else filas.Add(new List<Linea> { l });
             }
             return filas.Select(f => string.Join(" ", f.OrderBy(l => l.Cx).Select(l => l.Texto)));
+        }
+    }
+
+    // ------------------------------------------------------------------ guiones de diálogo
+    // Lens pierde a veces el guion inicial de una línea de diálogo. Se busca en la imagen: en cada
+    // fila de texto, si lo primero es una barra corta, horizontal y a media altura, es un guion.
+    // Solo se añade cuando el número de filas de la imagen coincide con el de líneas del texto.
+    public static class Guiones
+    {
+        public static string Ajustar(string texto, Imagen img, string idioma)
+        {
+            if (img == null || string.IsNullOrEmpty(texto)) return texto;
+            var lineas = texto.Split('\n');
+            var filas = Detectar(img);
+            if (filas.Count != lineas.Length || !filas.Any(x => x)) return texto;
+            string guion = idioma == "es" ? "-" : "- ";
+            for (int i = 0; i < lineas.Length; i++)
+                if (filas[i] && !Regex.IsMatch(lineas[i], @"^[-–—]")) lineas[i] = guion + lineas[i];
+            return string.Join("\n", lineas);
+        }
+
+        static bool Claro(Imagen img, int x, int y)
+        {
+            int q = (y * img.Ancho + x) * 4;
+            if (img.Rgba[q + 3] < 128) return false;
+            return img.Rgba[q] * 299 + img.Rgba[q + 1] * 587 + img.Rgba[q + 2] * 114 > 110000; // relleno claro, no el borde oscuro
+        }
+
+        public static List<bool> Detectar(Imagen img)
+        {
+            // Filas de texto: bandas horizontales con píxeles claros separadas por 2+ filas vacías.
+            var hay = new bool[img.Alto];
+            for (int y = 0; y < img.Alto; y++) for (int x = 0; x < img.Ancho; x++) if (Claro(img, x, y)) { hay[y] = true; break; }
+            var bandas = new List<int[]>();
+            int ini = -1, vacias = 0;
+            for (int y = 0; y <= img.Alto; y++)
+            {
+                bool h = y < img.Alto && hay[y];
+                if (h) { if (ini < 0) ini = y; vacias = 0; }
+                else if (ini >= 0 && (++vacias >= 2 || y == img.Alto)) { bandas.Add(new[] { ini, y - vacias }); ini = -1; vacias = 0; }
+            }
+            if (bandas.Count == 0) return new List<bool>();
+            int altoMax = bandas.Max(b => b[1] - b[0] + 1);
+            bandas = bandas.Where(b => b[1] - b[0] + 1 >= altoMax * 0.4).ToList(); // fuera restos sueltos
+            var res = new List<bool>();
+            foreach (var b in bandas)
+            {
+                int y0 = b[0], y1 = b[1], alto = y1 - y0 + 1;
+                Func<int, bool> col = x => { for (int y = y0; y <= y1; y++) if (Claro(img, x, y)) return true; return false; };
+                int c0 = 0; while (c0 < img.Ancho && !col(c0)) c0++;
+                int c1 = c0, hueco = 0;
+                for (int x = c0 + 1; x < img.Ancho; x++) { if (col(x)) { c1 = x; hueco = 0; } else if (++hueco >= 2) break; }
+                int top = int.MaxValue, bot = -1;
+                for (int x = c0; x <= c1; x++) for (int y = y0; y <= y1; y++) if (Claro(img, x, y)) { if (y < top) top = y; if (y > bot) bot = y; }
+                int w = c1 - c0 + 1, hh = bot - top + 1;
+                double centro = ((top + bot) / 2.0 - y0) / alto;
+                res.Add(bot >= 0 && hh <= alto * 0.3 && w * 10 >= hh * 14 && centro >= 0.3 && centro <= 0.75); // ancho >= 1,4 x alto: un punto es cuadrado
+            }
+            return res;
         }
     }
 
@@ -515,7 +783,7 @@ namespace HdzOcr
                         int w, h; var png = Png.ParaOcr(c.Imagen, out w, out h);
                         for (int intento = 1; ; intento++)
                         {
-                            try { c.Texto = Pulir(await ClienteLens.Reconocer(png, w, h, idioma, t.Cancelar.Token).ConfigureAwait(false)); break; }
+                            try { c.Texto = Guiones.Ajustar(Pulir(await ClienteLens.Reconocer(png, w, h, idioma, t.Cancelar.Token).ConfigureAwait(false), idioma), c.Imagen, idioma); break; }
                             catch (Exception ex)
                             {
                                 if (t.Cancelar.IsCancellationRequested) throw;
@@ -625,7 +893,7 @@ namespace HdzOcr
                 foreach (var kv in porNombre)
                 {
                     string txt;
-                    if (textos.TryGetValue(kv.Key, out txt)) kv.Value.Texto = Pulir(txt);
+                    if (textos.TryGetValue(kv.Key, out txt)) kv.Value.Texto = Guiones.Ajustar(Pulir(txt, idioma), kv.Value.Imagen, idioma);
                     else { kv.Value.Fallo = true; t.Fallidos++; }
                 }
                 t.Hechos = t.Total;
@@ -636,13 +904,23 @@ namespace HdzOcr
 
         public sealed class Palabra { public string Texto = "", Sep = " "; public double Cx, Cy, Alto = 1; }
 
-        // Agrupa palabras en filas (centro vertical a menos de media altura) y las ordena.
+        // Lens confunde a veces letras latinas con sus gemelas cirílicas o griegas («cор»).
+        static readonly HashSet<string> NoLatinos = new HashSet<string> { "ru", "uk", "bg", "sr", "mk", "be", "kk", "ky", "mn", "tg", "el" };
+        static readonly Dictionary<char, char> Homoglifos = new Dictionary<char, char>
+        {
+            {'а','a'},{'е','e'},{'о','o'},{'р','p'},{'с','c'},{'у','y'},{'х','x'},{'і','i'},{'ј','j'},{'ѕ','s'},{'ԁ','d'},{'һ','h'},
+            {'А','A'},{'В','B'},{'Е','E'},{'К','K'},{'М','M'},{'Н','H'},{'О','O'},{'Р','P'},{'С','C'},{'Т','T'},{'Х','X'},{'І','I'},{'Ј','J'},{'Ѕ','S'},
+            {'ο','o'},{'α','a'},{'ν','v'},{'Α','A'},{'Β','B'},{'Ε','E'},{'Ζ','Z'},{'Η','H'},{'Ι','I'},{'Κ','K'},{'Μ','M'},{'Ν','N'},{'Ο','O'},{'Ρ','P'},{'Τ','T'},{'Υ','Y'},{'Χ','X'}
+        };
+
+        // Agrupa palabras en filas (centro vertical a menos de media altura de la letra más alta, no
+        // de la palabra: los guiones de diálogo son muy bajos) y las ordena de izquierda a derecha.
         public static string Filas(List<Palabra> palabras)
         {
             var filas = new List<List<Palabra>>();
             foreach (var p in palabras.Where(p => p.Texto.Length > 0).OrderBy(p => p.Cy))
             {
-                var fila = filas.FirstOrDefault(f => Math.Abs(f.Average(q => q.Cy) - p.Cy) <= Math.Min(f[0].Alto, p.Alto) * 0.5);
+                var fila = filas.FirstOrDefault(f => Math.Abs(f.Average(q => q.Cy) - p.Cy) <= Math.Max(f.Max(q => q.Alto), p.Alto) * 0.5);
                 if (fila != null) fila.Add(p); else filas.Add(new List<Palabra> { p });
             }
             return string.Join("\n", filas.Select(f =>
@@ -652,8 +930,10 @@ namespace HdzOcr
                 return Regex.Replace(sb.ToString(), @"\s+", " ").Trim();
             }));
         }
-        // Retoques del texto: guiones de diálogo sueltos y puntos suspensivos en línea aparte.
-        public static string Pulir(string texto)
+        // Retoques del texto: guiones de diálogo sueltos, puntos suspensivos en línea aparte y el
+        // espacio tras el guion de diálogo, que Lens pone a veces sí y a veces no: en castellano va
+        // pegado («-Hola»), en el resto de idiomas con espacio («- Hello»).
+        public static string Pulir(string texto, string idioma = "")
         {
             var l = texto.Replace("\r", "").Split('\n').Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
             for (int i = 0; i < l.Count - 1; i++)
@@ -663,6 +943,19 @@ namespace HdzOcr
                 if (l[i] != "..." && l[i] != "…") continue;
                 if (i > 0 && !l[i - 1].EndsWith(".")) { l[i - 1] += " " + l[i]; l.RemoveAt(i); i--; }
                 else if (i + 1 < l.Count) { l[i] = l[i] + " " + l[i + 1]; l.RemoveAt(i + 1); }
+            }
+            if (!NoLatinos.Contains(idioma))
+                for (int i = 0; i < l.Count; i++)
+                {
+                    var sb = new StringBuilder(l[i]);
+                    for (int k = 0; k < sb.Length; k++) { char r; if (Homoglifos.TryGetValue(sb[k], out r)) sb[k] = r; }
+                    l[i] = sb.ToString();
+                }
+            bool pegado = idioma == "es";
+            for (int i = 0; i < l.Count; i++)
+            {
+                var m = Regex.Match(l[i], @"^[-–—]\s*(?=[^\s\-–—])");
+                if (m.Success) l[i] = (pegado ? "-" : "- ") + l[i].Substring(m.Length);
             }
             return string.Join("\n", l);
         }
@@ -736,7 +1029,7 @@ function Get-HdzLensStandalone([switch]$NoDescargar) {
     return $exe
 }
 
-# Convierte un .sup a .srt. Devuelve un objeto con Srt (ruta o $null), Lineas, Fallidos y Error.
+# Convierte un .sup (PGS) o un .idx/.sub (VobSub) a .srt. Devuelve un objeto con Srt (ruta o $null), Lineas, Fallidos y Error.
 # -Progreso: scriptblock opcional que recibe (hechos, total); se llama desde este hilo.
 function Convert-HdzSupASrt {
     param(
@@ -756,9 +1049,9 @@ function Convert-HdzSupASrt {
     $lensLang = Get-HdzOcrIdioma $Idioma
     $res = [ordered]@{ Srt = $null; Lineas = 0; Total = 0; Fallidos = 0; Error = ''; Log = '' }
 
-    $cues = [HdzOcr.LectorPgs]::Leer($supAbs)
+    $cues = if ([IO.Path]::GetExtension($supAbs) -match '(?i)^\.(idx|sub)$') { [HdzOcr.LectorVobSub]::Leer($supAbs) } else { [HdzOcr.LectorPgs]::Leer($supAbs) }
     $res.Total = $cues.Count
-    if ($cues.Count -eq 0) { $res.Error = 'El .sup no contiene subtítulos con imagen.'; return [PSCustomObject]$res }
+    if ($cues.Count -eq 0) { $res.Error = 'El archivo no contiene subtítulos con imagen.'; return [PSCustomObject]$res }
 
     $trabajo = if ($Motor -eq 'LENS_STANDALONE') {
         $exe = Get-HdzLensStandalone

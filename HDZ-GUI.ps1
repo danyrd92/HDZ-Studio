@@ -1610,11 +1610,11 @@ $xaml = @'
               <StackPanel>
                 <Grid>
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                  <TextBlock Style="{StaticResource H}" Text="Subtítulos PGS (OCR a SRT)"/>
+                  <TextBlock Style="{StaticResource H}" Text="Subtítulos de imagen PGS/VobSub (OCR a SRT)"/>
                   <TextBlock x:Name="bdgPGS" Style="{StaticResource Bdg}" Grid.Column="1"/>
                 </Grid>
                 <TextBlock Style="{StaticResource D}" Text="Convierte los subtítulos de imagen a SRT con Google Lens, sin salir del programa (las imágenes se envían a Google, hace falta internet). Con «Manual», el montaje PAUSA para que los conviertas tú y sigue al pulsar ENTER."/>
-                <TextBlock Style="{StaticResource Lbl}" Text="¿Convertir los PGS a SRT?"/>
+                <TextBlock Style="{StaticResource Lbl}" Text="¿Convertirlos a SRT?"/>
                 <WrapPanel x:Name="chExtraerPGS"/>
                 <TextBlock Style="{StaticResource Lbl}" Text="Motor de OCR"/>
                 <WrapPanel x:Name="chMotorOcrPGS"/>
@@ -2665,7 +2665,7 @@ $scanWorker = {
                         if ($tk -and $tk.properties.flag_hearing_impaired -eq $true) { $hi = $true }
                     }
                     $fila.Subs += @{ Ruta = $ruta; TrackId = $trackId; Index = [int]"0$($s.index)"; Codec = "$($s.codec_name)"; Lang = $lang; Title = $title; Forced = $forced
-                                     EsPGS = ("$($s.codec_name)" -match "pgs"); HearingImpaired = $hi; Frames = $frames }
+                                     EsPGS = ("$($s.codec_name)" -match "pgs|dvd_sub"); HearingImpaired = $hi; Frames = $frames }   # imagen: PGS o VobSub
                 }
             }
             $minutos = 0.0
@@ -2678,7 +2678,7 @@ $scanWorker = {
             $miBase = [IO.Path]::GetFileNameWithoutExtension($ruta)
             $todosDir = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue)
             $basesDir = @($todosDir | Where-Object { $_.Extension -match '(?i)^\.(mkv|mp4|ts)$' -and $_.Name -notmatch '_FINAL' -and $_.Name -notmatch '(?i)^Ensamblaje_' } | ForEach-Object { $_.BaseName })
-            foreach ($ext in @($todosDir | Where-Object { $_.Extension -match '(?i)^\.(srt|ass|ssa|sup|idx)$' -and $_.Name -notmatch '(?i)^(.+_)?sub_\d+_[a-z]{2,3}\.sup$' } | Sort-Object Name)) {
+            foreach ($ext in @($todosDir | Where-Object { $_.Extension -match '(?i)^\.(srt|ass|ssa|sup|idx)$' -and $_.Name -notmatch '(?i)^(.+_)?sub_\d+_[a-z]{2,3}\.(sup|idx)$' } | Sort-Object Name)) {
                 $nomExt = $ext.Name
                 $dueno = @($basesDir | Where-Object { $nomExt.StartsWith("$_", [StringComparison]::OrdinalIgnoreCase) } | Sort-Object Length -Descending)[0]
                 if ($dueno -and $dueno -ne $miBase) { continue }
@@ -4173,7 +4173,7 @@ function Aplicar-Analisis($filas) {
     if ($archivosPGS.Count -gt 0) {
         $ui.cardPGS.Visibility = "Visible"
         $totPgs = 0; foreach ($f in $sel) { $totPgs += @($f.Subs | Where-Object { $_.EsPGS }).Count }
-        Set-Badge "bdgPGS" "$totPgs pista(s) PGS en $($archivosPGS.Count) archivo(s)" "ok"
+        Set-Badge "bdgPGS" "$totPgs pista(s) de imagen (PGS/VobSub) en $($archivosPGS.Count) archivo(s)" "ok"
     } else {
         $ui.cardPGS.Visibility = "Collapsed"
     }
@@ -4636,7 +4636,7 @@ function Construir-Adaptacion($selScope) {
     if ($archivosPGS.Count -gt 0) {
         $ui.cardPGS.Visibility = "Visible"
         $totPgs = 0; foreach ($f in $selScope) { $totPgs += @($f.Subs | Where-Object { $_.EsPGS }).Count }
-        Set-Badge "bdgPGS" "$totPgs pista(s) PGS en $($archivosPGS.Count) archivo(s)" "ok"
+        Set-Badge "bdgPGS" "$totPgs pista(s) de imagen (PGS/VobSub) en $($archivosPGS.Count) archivo(s)" "ok"
     } else { $ui.cardPGS.Visibility = "Collapsed" }
     $audioVacio = ($ui.cardFiltroAudio.Visibility -ne "Visible") -and ($ui.cardConvAudio.Visibility -ne "Visible") -and ($ui.cardDefAudio.Visibility -ne "Visible") -and ($ui.cardUndAudio.Visibility -ne "Visible")
     $ui.phAudio.Visibility = if ($audioVacio) { "Visible" } else { "Collapsed" }

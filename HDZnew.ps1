@@ -1112,7 +1112,8 @@ function Test-TienePGS($rutaVideo) {
     $tiene = $false
     try {
         $resultado = ffprobe -v error -select_streams s -show_entries stream=codec_name -of csv=p=0 $rutaVideo 2>$null
-        if ($resultado) { $tiene = [bool]($resultado -match "(?i)pgs|hdmv_pgs") }
+        # PGS (Blu-ray) y VobSub (DVD): los dos son subtítulos de imagen que el OCR pasa a SRT.
+        if ($resultado) { $tiene = [bool]($resultado -match "(?i)pgs|hdmv_pgs|dvd_sub") }
     } catch {}
     $cacheTienePGS["$rutaVideo"] = $tiene
     return $tiene
@@ -3117,7 +3118,7 @@ function Invoke-ExtraccionPGS($origenPistas, $idiomasSubsMantener = $null, $pref
     if ($probeSubs -and $probeSubs.streams) {
         $pistasPGS = @($probeSubs.streams | ForEach-Object {
             $ordinal++
-            if ("$($_.codec_name)" -notmatch "(?i)pgs") { return }
+            if ("$($_.codec_name)" -notmatch "(?i)pgs|dvd_sub") { return }
             $id = if ($idMap.ContainsKey("Text+$ordinal")) { $idMap["Text+$ordinal"] } else { $_.index }
             # Subtítulo desmarcado a mano en la GUI: no se extrae (tampoco irá al montaje).
             if (-not (Test-HdzSubTrackKept $origenPistas $id)) { return }
@@ -3125,6 +3126,7 @@ function Invoke-ExtraccionPGS($origenPistas, $idiomasSubsMantener = $null, $pref
             if ($global:undPistasGui.ContainsKey("$origenPistas|$id|Sub")) { $lang = $global:undPistasGui["$origenPistas|$id|Sub"] }
             [PSCustomObject]@{
                 Index = $_.index
+                Id    = $id
                 Codec = "$($_.codec_name)"
                 Lang  = $lang
             }
@@ -3145,22 +3147,46 @@ function Invoke-ExtraccionPGS($origenPistas, $idiomasSubsMantener = $null, $pref
                 continue
             }
         }
-        $aExtraer += [PSCustomObject]@{ Index = $sub.Index; Sup = "${prefijoArchivo}_sub_$($sub.Index)_$lang.sup" }
+        if ($sub.Codec -match '(?i)dvd_sub') {
+            # VobSub: ffmpeg no escribe .idx/.sub; mkvextract sí, pero solo desde Matroska.
+            if ([IO.Path]::GetExtension("$origenPistas") -notmatch '(?i)^\.(mkv|mka|mks|webm)$') {
+                Write-Host "      -> VobSub omitido (solo se extrae de MKV): pista $($sub.Index) $lang" -ForegroundColor DarkGray
+                continue
+            }
+            $aExtraer += [PSCustomObject]@{ Index = $sub.Index; Id = $sub.Id; VobSub = $true; Sup = "${prefijoArchivo}_sub_$($sub.Index)_$lang.sub" }
+        } else {
+            $aExtraer += [PSCustomObject]@{ Index = $sub.Index; Id = $sub.Id; VobSub = $false; Sup = "${prefijoArchivo}_sub_$($sub.Index)_$lang.sup" }
+        }
     }
     if ($aExtraer.Count -eq 0) { return 0 }
+    $vobsubs = @($aExtraer | Where-Object VobSub)
+    if ($vobsubs.Count -gt 0) {
+        # Una sola lectura para todas las pistas VobSub; cada una deja su .idx y su .sub.
+        $argsVob = @("$origenPistas", 'tracks') + @($vobsubs | ForEach-Object { "$($_.Id):$($_.Sup)" })
+        & mkvextract @argsVob | Out-Null
+        if ($LASTEXITCODE -gt 1) { Write-DiagLinea "mkvextract VobSub terminó con código $LASTEXITCODE." }
+    }
     # UNA sola lectura del archivo para todas las pistas: antes cada PGS lanzaba su propio FFmpeg,
     # que recorría el MKV entero (con un remux de 60 GB y 4 PGS se leían 240 GB).
-    $argsPgs = @('-nostdin', '-v', 'error', '-i', $origenPistas)
-    foreach ($pg in $aExtraer) { $argsPgs += @('-map', "0:$($pg.Index)", '-c', 'copy', '-y', $pg.Sup) }
-    & ffmpeg @argsPgs
-    if ($LASTEXITCODE -ne 0) {
-        # Respaldo: pista a pista, como siempre, para que una pista problemática no impida las demás.
-        Write-DiagLinea "Extracción PGS en una pasada falló (exit=$LASTEXITCODE); se repite pista a pista."
-        foreach ($pg in $aExtraer) { ffmpeg -nostdin -i $origenPistas -map 0:$($pg.Index) -c copy $pg.Sup -y -v error }
+    $pgsSolo = @($aExtraer | Where-Object { -not $_.VobSub })
+    if ($pgsSolo.Count -gt 0) {
+        $argsPgs = @('-nostdin', '-v', 'error', '-i', $origenPistas)
+        foreach ($pg in $pgsSolo) { $argsPgs += @('-map', "0:$($pg.Index)", '-c', 'copy', '-y', $pg.Sup) }
+        & ffmpeg @argsPgs
+        if ($LASTEXITCODE -ne 0) {
+            # Respaldo: pista a pista, como siempre, para que una pista problemática no impida las demás.
+            Write-DiagLinea "Extracción PGS en una pasada falló (exit=$LASTEXITCODE); se repite pista a pista."
+            foreach ($pg in $pgsSolo) { ffmpeg -nostdin -i $origenPistas -map 0:$($pg.Index) -c copy $pg.Sup -y -v error }
+        }
     }
     foreach ($pg in $aExtraer) {
-        Write-Host "      -> Extraído: $($pg.Sup)" -ForegroundColor Gray
         $rutaSup = Join-Path (Get-Location).ProviderPath $pg.Sup
+        if ($pg.VobSub) {
+            Write-Host "      -> Extraído: $([IO.Path]::ChangeExtension($pg.Sup, '.idx')) + .sub (VobSub)" -ForegroundColor Gray
+            $rutaSup = [IO.Path]::ChangeExtension($rutaSup, '.idx')
+        } else {
+            Write-Host "      -> Extraído: $($pg.Sup)" -ForegroundColor Gray
+        }
         if (Test-Path -LiteralPath $rutaSup) { [void]$global:hdzSupsExtraidos.Add($rutaSup) }
     }
     return $aExtraer.Count
@@ -3186,13 +3212,13 @@ function Invoke-HdzOcrPendientes($motor) {
     $sups = @($global:hdzSupsExtraidos)
     $global:hdzSupsExtraidos.Clear()
     if ($sups.Count -eq 0) { return 0 }
-    Write-Host "`n[>>] OCR de subtítulos PGS con $(Get-HdzNombreMotorOcr $motor) ($($sups.Count) pista(s))..." -ForegroundColor Cyan
+    Write-Host "`n[>>] OCR de subtítulos de imagen (PGS/VobSub) con $(Get-HdzNombreMotorOcr $motor) ($($sups.Count) pista(s))..." -ForegroundColor Cyan
     Write-Host "   (Las imágenes de los subtítulos se envían a Google Lens: hace falta internet.)" -ForegroundColor DarkGray
     $creados = 0; $n = 0
     foreach ($sup in $sups) {
         $n++
         $nombre = Split-Path $sup -Leaf
-        $prefijo = $nombre -replace '(?i)_sub_\d+_[^_]+\.sup$', ''
+        $prefijo = $nombre -replace '(?i)_sub_\d+_[^_]+\.(sup|idx|sub)$', ''
         $srt = [IO.Path]::ChangeExtension($sup, '.srt')
         if (Test-Path -LiteralPath $srt) {
             Write-Host "   -> Ya existe $(Split-Path $srt -Leaf); se usa tal cual." -ForegroundColor DarkGray
@@ -3501,9 +3527,9 @@ function Build-PistasBrutas($origenesPistas, $esHibrido, $memoriaIdiomas, $decis
 
     # Patrón de archivos generados/extraídos por el script desde PGS:
     #   SRT convertidos: "<nombre>_sub_<N>_<lang>.srt"   (o "sub_<N>_<lang>.srt" en versiones viejas)
-    #   SUP extraídos:   "<nombre>_sub_<N>_<lang>.sup"   (o "sub_<N>_<lang>.sup")
+    #   SUP extraídos:   "<nombre>_sub_<N>_<lang>.sup"   (o "sub_<N>_<lang>.sup"; VobSub: .idx + .sub)
     $patronSrtPgsGenerico = "(?i)^(.+_)?sub_\d+_[a-z]{2,3}\.srt$"
-    $patronSupExtraido    = "(?i)^(.+_)?sub_\d+_[a-z]{2,3}\.sup$"
+    $patronSupExtraido    = "(?i)^(.+_)?sub_\d+_[a-z]{2,3}\.(sup|idx|sub)$"   # PGS y VobSub extraídos
 
     # Los .sup EXTRAÍDOS por el script NUNCA se meten como externos: o ya están dentro del MKV
     # como PGS originales (opción mantener), o se van a eliminar (opción solo SRT). Los .sup que
@@ -4715,7 +4741,7 @@ if ($modoLote -eq "HOMOGENEO" -and -not $talCual) {
     if ($hayPgsEnLote) {
         $cfgExtraer = Get-CfgGui "ExtraerPGS"
         $rExtraer = if ($null -ne $cfgExtraer) {
-            Write-Host "`n[GUI] Convertir PGS a SRT por OCR: $(if ($cfgExtraer) { "Sí, con $(Get-HdzNombreMotorOcr $motorOcrPGS)" } else { 'No' }) (configuración)." -ForegroundColor DarkGray
+            Write-Host "`n[GUI] Convertir subtítulos de imagen (PGS/VobSub) a SRT por OCR: $(if ($cfgExtraer) { "Sí, con $(Get-HdzNombreMotorOcr $motorOcrPGS)" } else { 'No' }) (configuración)." -ForegroundColor DarkGray
             if ($cfgExtraer) { "S" } else { "N" }
         } else {
             Read-Host "`n[?] Hay subtítulos PGS en el lote. ¿Convertirlos a SRT por OCR con $(Get-HdzNombreMotorOcr $motorOcrPGS)? (S/N)"
@@ -4759,7 +4785,7 @@ foreach ($kGui in $global:undPistasGui.Keys) {
 # pausa para que el usuario los convierta todos juntos en Subtitle Edit, y luego el bucle
 # procesa todo sin más interrupciones.
 if ($modoLote -eq "HOMOGENEO" -and $decisionExtraerPGS) {
-    Write-Host "`n[>>] Extrayendo subtítulos PGS de todo el lote..." -ForegroundColor Cyan
+    Write-Host "`n[>>] Extrayendo subtítulos de imagen (PGS/VobSub) de todo el lote..." -ForegroundColor Cyan
     $totalExtraidos = 0
     foreach ($g in $grupos) {
         $hi = Resolve-Hibrido $g
@@ -4772,7 +4798,7 @@ if ($modoLote -eq "HOMOGENEO" -and $decisionExtraerPGS) {
         }
     }
     if ($totalExtraidos -gt 0 -and $motorOcrPGS -ne 'MANUAL') {
-        Set-ProgresoGui $global:gPct "OCR de subtítulos PGS"
+        Set-ProgresoGui $global:gPct "OCR de subtítulos de imagen"
         [void](Invoke-HdzOcrPendientes $motorOcrPGS)
     } elseif ($totalExtraidos -gt 0) {
         $global:hdzSupsExtraidos.Clear()
@@ -4995,7 +5021,7 @@ foreach ($grupo in $grupos) {
                 $cfgExtraerH = if ($pfDec -and ($pfDec.PSObject.Properties.Name -contains "ExtraerPGS")) { [bool]$pfDec.ExtraerPGS } else { Get-CfgGui "ExtraerPGS" }
                 $motorOcrHetero = if ($pfDec -and $pfDec.MotorOcr) { Get-HdzMotorOcr $pfDec.MotorOcr } else { $motorOcrPGS }
                 $rEx = if ($null -ne $cfgExtraerH) {
-                    Write-Host "`n[GUI] Convertir PGS a SRT por OCR: $(if ($cfgExtraerH) { "Sí, con $(Get-HdzNombreMotorOcr $motorOcrHetero)" } else { 'No' }) (configuración)." -ForegroundColor DarkGray
+                    Write-Host "`n[GUI] Convertir subtítulos de imagen (PGS/VobSub) a SRT por OCR: $(if ($cfgExtraerH) { "Sí, con $(Get-HdzNombreMotorOcr $motorOcrHetero)" } else { 'No' }) (configuración)." -ForegroundColor DarkGray
                     if ($cfgExtraerH) { "S" } else { "N" }
                 } else {
                     Read-Host "`n[?] Este archivo tiene subtítulos PGS. ¿Convertirlos a SRT por OCR con $(Get-HdzNombreMotorOcr $motorOcrHetero)? (S/N)"
@@ -5203,12 +5229,12 @@ foreach ($grupo in $grupos) {
         # en la carpeta como subs externos) entran al archivo final en su lugar.
         if ($decisionPGS -eq "ELIMINAR_PGS") {
             $antesCount = $subs.Count
-            foreach ($pgsGroup in @($subs | Where-Object { $_.Origen -eq 'Interno' -and "$($_.Format)" -match '(?i)pgs' } | Group-Object CodLang)) {
+            foreach ($pgsGroup in @($subs | Where-Object { $_.Origen -eq 'Interno' -and "$($_.Format)" -match '(?i)pgs|vobsub|dvd_sub' } | Group-Object CodLang)) {
                 $replacements = @($subs | Where-Object { $_.CodLang -eq $pgsGroup.Name -and $_.Origen -eq 'Externo' -and "$($_.Format)" -match '(?i)srt|subrip|utf-8' })
                 if ($replacements.Count -lt $pgsGroup.Count) { throw "Faltan SRT externos para sustituir todos los PGS de '$($pgsGroup.Name)'. Se conservan los originales; completa el OCR o elige mantener PGS." }
             }
             $subs = @($subs | Where-Object {
-                -not ($_.Origen -eq "Interno" -and "$($_.Format)" -match "(?i)pgs")
+                -not ($_.Origen -eq "Interno" -and "$($_.Format)" -match "(?i)pgs|vobsub|dvd_sub")
             })
             $eliminados = $antesCount - $subs.Count
             if ($eliminados -gt 0) {

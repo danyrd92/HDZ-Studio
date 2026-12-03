@@ -488,7 +488,7 @@ body.hasPeli .topline{top:calc(var(--appbar) + var(--safe-t) + 46px)}
     <div class="card" id="cardSubsPersonalWeb" style="display:none"><h3><span class="ci">🌍</span>Idiomas (personalizada)</h3><p class="d">Marca los idiomas de subtítulos que quieres conservar.</p><div class="chips" id="subLangs"></div></div>
     <div class="card" id="cardSubsTiposWeb" style="display:none"><h3><span class="ci">🗂</span>Tipos de subtítulos a mantener</h3><p class="d">Desmarca un tipo para quitarlo. Si hay varios del mismo tipo, idioma y formato, se conserva el primero.</p><div class="chips" id="subTipos"></div></div>
     <div class="card" id="cardSubsUnicosWeb" style="display:none"><h3><span class="ci">❔</span>Subtítulos sin señal: ¿forzado o completo?</h3><p class="d">Decide cada subtítulo que no trae esa información.</p><div id="subsUnicosRows"></div></div>
-    <div class="card" id="cardPGSWeb" style="display:none"><h3><span class="ci">🧾</span>Subtítulos PGS (OCR a SRT)</h3>
+    <div class="card" id="cardPGSWeb" style="display:none"><h3><span class="ci">🧾</span>Subtítulos de imagen PGS/VobSub (OCR a SRT)</h3>
       <label class="lbl">Convertir los PGS a SRT</label>
       <div class="chips seg" data-group="extraerPGS" style="margin-top:0"><div class="chip" data-v="false">No convertir</div><div class="chip" data-v="true">Sí, convertir a SRT</div></div>
       <label class="lbl">Motor de OCR</label>
@@ -1265,7 +1265,7 @@ function initInterface(){
   const selection=document.createElement('p');selection.id='selectionScope';selection.className='d';document.getElementById('cardCarpeta').append(selection);
   const pairs=document.createElement('div');pairs.id='remixPairs';document.getElementById('remezclaLangs').after(pairs);
   const note=document.createElement('p');note.className='d';note.textContent='Las fuentes aportan las pistas; después se aplican los filtros de idiomas y las conversiones de Audio y Subtítulos.';pairs.before(note);
-  const pg= document.getElementById('cardPGSWeb');const pgNote=document.createElement('p');pgNote.className='hint';pgNote.textContent='El PC convierte los PGS a SRT con Google Lens sin pausar. Solo el motor «Manual» espera a que confirmes en la consola del PC.';pg.append(pgNote);
+  const pg= document.getElementById('cardPGSWeb');const pgNote=document.createElement('p');pgNote.className='hint';pgNote.textContent='El PC convierte los PGS y VobSub a SRT con Google Lens sin pausar. Solo el motor «Manual» espera a que confirmes en la consola del PC.';pg.append(pgNote);
   const tor=document.getElementById('sec-torrent');
   const dataCard=cardFor('[data-in="upTitulo"]'),idCard=document.createElement('div');idCard.className='card';idCard.innerHTML='<h3>Identificación TMDB</h3>';
   const idStart=document.querySelector('[data-in="upTmdb"]').closest('.row');let node=idStart;
