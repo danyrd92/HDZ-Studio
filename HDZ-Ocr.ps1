@@ -1000,6 +1000,31 @@ function Get-HdzOcrIdioma([string]$lang) {
     return 'en'
 }
 
+# Idioma de un texto ya leído (pistas sin idioma, 'und'): cuenta palabras muy frecuentes de cada
+# idioma. Devuelve el código de tres letras (spa, eng, fre, ger, ita, por) o '' si no está claro.
+function Get-HdzIdiomaTextoOcr([string[]]$Textos) {
+    $t = (@($Textos) -join ' ').ToLowerInvariant()
+    $palabras = @([regex]::Matches($t, "[\p{L}']+") | ForEach-Object Value)
+    if ($palabras.Count -lt 40) { return '' }
+    $listas = [ordered]@{
+        spa = 'que el los las del por con una para pero está esto eso qué cómo aquí muy sí también todo nos yo tú usted vamos puedo tengo hay bien ahora gracias dónde porque quiero era'
+        eng = "the and you to of is it that what this we have don't i'm it's are was with for my your not can just know all here there will be he she they"
+        fre = "le les des et est je tu vous nous qui pas ne une il elle c'est ce pour avec mais sur oui moi suis au du ça très"
+        ger = 'der die das und ich du nicht ist sie wir ein eine zu mit was ja nein auf den dem sich auch hier bin hast mir'
+        ita = 'il di che non per sono mi ti ho è ma cosa questo come gli della perché sei io tu siamo qui molto anche'
+        por = 'não você é um uma eu com para os mas isso está meu ele ela já muito aqui sim obrigado está fazer'
+    }
+    $cuenta = [ordered]@{}
+    foreach ($k in $listas.Keys) {
+        $set = [Collections.Generic.HashSet[string]]::new([string[]]($listas[$k] -split '\s+'))
+        $cuenta[$k] = @($palabras | Where-Object { $set.Contains($_) }).Count
+    }
+    $orden = @($cuenta.GetEnumerator() | Sort-Object Value -Descending)
+    $mejor = $orden[0]; $segundo = $orden[1].Value
+    if ($mejor.Value -ge 15 -and $mejor.Value -ge 1.5 * $segundo -and ($mejor.Value / $palabras.Count) -ge 0.05) { return $mejor.Key }
+    return ''
+}
+
 function Get-HdzOcrCarpeta {
     $base = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [IO.Path]::GetTempPath() }
     Join-Path $base 'HD ZERO Studio\ocr'
@@ -1047,7 +1072,7 @@ function Convert-HdzSupASrt {
         $Idioma = if ([IO.Path]::GetFileNameWithoutExtension($supAbs) -match '_([a-z]{2,3}(-[a-z0-9]+)?)$') { $Matches[1] } else { 'und' }
     }
     $lensLang = Get-HdzOcrIdioma $Idioma
-    $res = [ordered]@{ Srt = $null; Lineas = 0; Total = 0; Fallidos = 0; Error = ''; Log = '' }
+    $res = [ordered]@{ Srt = $null; Lineas = 0; Total = 0; Fallidos = 0; Error = ''; Log = ''; Idioma = '' }
 
     $cues = if ([IO.Path]::GetExtension($supAbs) -match '(?i)^\.(idx|sub)$') { [HdzOcr.LectorVobSub]::Leer($supAbs) } else { [HdzOcr.LectorPgs]::Leer($supAbs) }
     $res.Total = $cues.Count
@@ -1074,6 +1099,15 @@ function Convert-HdzSupASrt {
     if ($conTexto -eq 0) {
         if (-not $res.Error) { $res.Error = 'Google Lens no devolvió texto para ninguna imagen.' }
         return [PSCustomObject]$res
+    }
+    # Pista sin idioma: se deduce del texto leído y se repasan los retoques que dependen del
+    # idioma (guion de diálogo pegado en castellano, homoglifos), que se hicieron suponiendo inglés.
+    if ("$Idioma".ToLowerInvariant() -in @('und', 'unk', 'mul', 'zxx', '')) {
+        $res.Idioma = Get-HdzIdiomaTextoOcr @($cues | ForEach-Object { $_.Texto })
+        if ($res.Idioma) {
+            $nuevo = Get-HdzOcrIdioma $res.Idioma
+            foreach ($c in $cues) { if ($c.Texto) { $c.Texto = [HdzOcr.Ocr]::Pulir($c.Texto, $nuevo) } }
+        }
     }
     $res.Lineas = [HdzOcr.Ocr]::EscribirSrt($cues, $Srt)
     $res.Srt = $Srt

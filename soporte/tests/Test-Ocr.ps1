@@ -106,6 +106,13 @@ try {
     Assert ([HdzOcr.Ocr]::Pulir("a c$([char]0x43E)$([char]0x440)", 'en') -eq 'a cop') 'Letras cirílicas en un texto inglés sin corregir.'
     Assert ([HdzOcr.Ocr]::Pulir("$([char]0x434)$([char]0x430)", 'ru') -eq "$([char]0x434)$([char]0x430)") 'En ruso no deben tocarse las letras cirílicas.'
 
+    # --- 8b. Idioma de una pista sin idioma, deducido del texto leído -----------------------
+    $es = @(1..6 | ForEach-Object { '¿Qué estás haciendo aquí?', 'Vamos, que no tengo todo el día.', 'Pero eso es lo que quiero para los dos.', 'Gracias, yo también lo creo.' })
+    $en = @(1..6 | ForEach-Object { "What are you doing here?", "Come on, I don't have all day.", "It's just what I want for the two of us.", "Thanks, I know that." })
+    Assert ((Get-HdzIdiomaTextoOcr $es) -eq 'spa') "Texto en castellano no detectado: '$(Get-HdzIdiomaTextoOcr $es)'."
+    Assert ((Get-HdzIdiomaTextoOcr $en) -eq 'eng') "Texto en inglés no detectado: '$(Get-HdzIdiomaTextoOcr $en)'."
+    Assert ((Get-HdzIdiomaTextoOcr @('WINNIE THE POOH', 'Hola')) -eq '') 'Con muy poco texto no debe decidirse el idioma.'
+
     # --- 9. Sin conexión: termina con error, sin SRT y sin quedarse reintentando -----------
     $endpointReal = [HdzOcr.ClienteLens]::Endpoint
     try {

@@ -1618,7 +1618,11 @@ function Resolve-SubsUnicosLote($grupos, $idiomasSubsMantener = $null) {
         # Si el idioma es indeterminado (und): el pre-escaneo Resolve-IdiomasUndLote ya preguntó
         # el idioma de los subs 'und' del lote. Lo reutilizamos sin volver a preguntar. Solo si
         # por algún motivo no se decidió antes, preguntamos aquí como respaldo.
-        if ($info.CodLang -eq "und") {
+        # Imagen sin idioma que va a pasar por OCR: el idioma saldrá del texto leído; no se anota
+        # como pista sin decidir.
+        $ocrDecidira = ($info.CodLang -eq "und" -and $info.FmtSimple -eq "PGS" -and -not $global:idiomaUndSubLote -and
+            [bool](Get-CfgGui "ExtraerPGS") -and (Get-HdzMotorOcr (Get-CfgGui "MotorOcrPGS")) -ne 'MANUAL')
+        if ($info.CodLang -eq "und" -and -not $ocrDecidira) {
             $codElegido = if ($global:idiomaUndSubLote) { $global:idiomaUndSubLote } else { Resolve-IdiomaSubUnd "$($info.NomLang) ($($info.FmtSimple))" }
             if ($codElegido -ne "und") {
                 foreach ($f in $info.Archivos) { $global:decisionesIdiomaUnd["${f}|$($info.FmtSimple)"] = $codElegido }
@@ -2229,6 +2233,19 @@ function Resolve-IdiomasSubs($origenesPistas, $archivoPrincipal, $memoria, $idio
                 if (-not (Test-HdzSubTrackKept $rutaArchivo $idReal)) { continue }
                 $langCode = $pista.Language
                 if ([string]::IsNullOrWhiteSpace($langCode) -or $langCode -eq "und") {
+                    # Imagen (PGS/VobSub) sin idioma ya pasada por OCR: su SRT lleva el idioma
+                    # deducido del texto («<vídeo>_sub_<N>_<lang>.srt»); la pista original lo hereda.
+                    $llaveInt = "Interno_$($rutaArchivo)_$($idReal)"
+                    if ("$($pista.Format)" -match '(?i)PGS|VobSub' -and -not $memoria.ContainsKey($llaveInt)) {
+                        $baseVid = [IO.Path]::GetFileNameWithoutExtension($rutaArchivo)
+                        $srtOcr = Get-ChildItem -LiteralPath (Split-Path $rutaArchivo -Parent) -File -Filter "$($baseVid)_sub_$($idReal)_*.srt" -ErrorAction SilentlyContinue |
+                            Where-Object { $_.Name -match '(?i)_sub_\d+_([a-z]{2,3})\.srt$' -and $Matches[1] -notmatch '(?i)^(unk|und)$' } | Select-Object -First 1
+                        if ($srtOcr -and $srtOcr.Name -match '(?i)_sub_\d+_([a-z]{2,3})\.srt$') {
+                            $memoria[$llaveInt] = Get-LanguageCode $Matches[1].ToLower() ""
+                            Write-Host "[OCR] Subtítulo Interno (ID Pista: $idReal) sin idioma -> '$($memoria[$llaveInt])' (deducido del texto)." -ForegroundColor DarkGray
+                            continue
+                        }
+                    }
                     # D4: clave de memoria incluye path del archivo para evitar colisiones
                     $subsDesconocidos += [PSCustomObject]@{
                         Origen = "Interno"
@@ -2254,7 +2271,11 @@ function Resolve-IdiomasSubs($origenesPistas, $archivoPrincipal, $memoria, $idio
         if ($pExt -or $ext.Extension -match "srt|ass|ssa|sup|pgs|idx|sub") {
             $langCode = if ($pExt) { $pExt.Language } else { "" }
             if ([string]::IsNullOrWhiteSpace($langCode) -or $langCode -eq "und") {
-                if     ($ext.Name -match "(?i)(?<![a-z])(latino|latam|lat)(?![a-z])")           { $memoria["Externo_$($ext.FullName)"] = "es-419" }
+                # Extraídos y SRT del OCR («_sub_<N>_<lang>»): idioma del sufijo. Si es 'unk', la
+                # pista de origen no tenía idioma; se deja 'und' sin anotar incidencia (su pista
+                # interna ya se resuelve o se anota por su lado).
+                if     ($ext.Name -match '(?i)_sub_\d+_([a-z]{2,3})\.(srt|sup|idx)$')           { $memoria["Externo_$($ext.FullName)"] = if ($Matches[1] -match '(?i)^(unk|und)$') { "und" } else { Get-LanguageCode $Matches[1].ToLower() "" } }
+                elseif ($ext.Name -match "(?i)(?<![a-z])(latino|latam|lat)(?![a-z])")           { $memoria["Externo_$($ext.FullName)"] = "es-419" }
                 elseif ($ext.Name -match "(?i)(?<![a-z])(spa|es|castellano|cast)(?![a-z])")     { $memoria["Externo_$($ext.FullName)"] = "es" }
                 elseif ($ext.Name -match "(?i)(?<![a-z])(eng|en|ingles|english)(?![a-z])")      { $memoria["Externo_$($ext.FullName)"] = "eng" }
                 elseif ($ext.Name -match "(?i)(?<![a-z])(fre|fr|frances|french)(?![a-z])")      { $memoria["Externo_$($ext.FullName)"] = "fre" }
@@ -3220,6 +3241,12 @@ function Invoke-HdzOcrPendientes($motor) {
         $nombre = Split-Path $sup -Leaf
         $prefijo = $nombre -replace '(?i)_sub_\d+_[^_]+\.(sup|idx|sub)$', ''
         $srt = [IO.Path]::ChangeExtension($sup, '.srt')
+        # Pista sin idioma: su SRT puede haberse renombrado ya con el idioma detectado en otra pasada.
+        if ($nombre -match '(?i)^(.*_sub_\d+_)(unk|und)\.(sup|idx|sub)$') {
+            $previo = Get-ChildItem -LiteralPath (Split-Path $sup -Parent) -File -Filter "$($Matches[1])*.srt" -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -match '(?i)_sub_\d+_[a-z]{2,3}\.srt$' } | Select-Object -First 1
+            if ($previo) { $srt = $previo.FullName }
+        }
         if (Test-Path -LiteralPath $srt) {
             Write-Host "   -> Ya existe $(Split-Path $srt -Leaf); se usa tal cual." -ForegroundColor DarkGray
             $creados++; continue
@@ -3245,6 +3272,16 @@ function Invoke-HdzOcrPendientes($motor) {
         }
         if ($r.Srt) {
             $creados++
+            # Idioma deducido del texto en una pista 'und': el nombre lo lleva, y con él el montaje
+            # asigna el idioma al SRT (y a la pista original si se conserva).
+            if ($r.Idioma -and (Split-Path $r.Srt -Leaf) -match '(?i)_(unk|und)\.srt$') {
+                $destino = $r.Srt -replace '(?i)_(unk|und)\.srt$', "_$($r.Idioma).srt"
+                try {
+                    Move-Item -LiteralPath $r.Srt -Destination $destino -Force -ErrorAction Stop
+                    $r.Srt = $destino
+                    Write-Host "      -> Pista sin idioma: el texto es $(Get-LanguageName (Get-LanguageCode $r.Idioma '') '')." -ForegroundColor DarkGray
+                } catch { Write-DiagLinea "No se pudo renombrar $($r.Srt) con el idioma detectado: $($_.Exception.Message)" }
+            }
             Write-Host "      -> $(Split-Path $r.Srt -Leaf): $($r.Lineas) subtítulos" -ForegroundColor Green
             if ($r.Fallidos -gt 0) {
                 Write-Host "      [!] $($r.Fallidos) subtítulo(s) no se pudieron leer y faltan en el SRT." -ForegroundColor Yellow
@@ -3600,7 +3637,10 @@ function Build-PistasBrutas($origenesPistas, $esHibrido, $memoriaIdiomas, $decis
         if ($idiomaGuiExt) { $langCode = Get-LanguageCode "$idiomaGuiExt" "" }
         elseif ($memoriaIdiomas.ContainsKey($llaveMemoria)) { $langCode = $memoriaIdiomas[$llaveMemoria] }
         elseif ([string]::IsNullOrWhiteSpace($langCode) -or $langCode -eq "und") {
-            if     ($ext.Name -match "(?i)(?<![a-z])(latino|latam|lat)(?![a-z])")           { $langCode = "es-419" }
+            # SRT del OCR («<vídeo>_sub_<N>_<lang>.srt»): el idioma es el del sufijo, no el que
+            # sugiera el nombre del vídeo (p. ej. «Subs(ES-EN)» hacía que todos salieran en español).
+            if     ($ext.Name -match '(?i)_sub_\d+_([a-z]{2,3})\.srt$')                     { $langCode = if ($Matches[1] -match '(?i)^(unk|und)$') { "und" } else { $Matches[1].ToLower() } }
+            elseif ($ext.Name -match "(?i)(?<![a-z])(latino|latam|lat)(?![a-z])")           { $langCode = "es-419" }
             elseif ($ext.Name -match "(?i)(?<![a-z])(spa|es|castellano|cast)(?![a-z])")     { $langCode = "es" }
             elseif ($ext.Name -match "(?i)(?<![a-z])(eng|en|ingles|english)(?![a-z])")      { $langCode = "eng" }
             elseif ($ext.Name -match "(?i)(?<![a-z])(fre|fr|frances|french)(?![a-z])")      { $langCode = "fre" }
@@ -5229,8 +5269,15 @@ foreach ($grupo in $grupos) {
         # en la carpeta como subs externos) entran al archivo final en su lugar.
         if ($decisionPGS -eq "ELIMINAR_PGS") {
             $antesCount = $subs.Count
-            foreach ($pgsGroup in @($subs | Where-Object { $_.Origen -eq 'Interno' -and "$($_.Format)" -match '(?i)pgs|vobsub|dvd_sub' } | Group-Object CodLang)) {
+            $gruposImagen = @($subs | Where-Object { $_.Origen -eq 'Interno' -and "$($_.Format)" -match '(?i)pgs|vobsub|dvd_sub' } | Group-Object CodLang)
+            $idiomasImagen = @($gruposImagen | ForEach-Object Name)
+            foreach ($pgsGroup in $gruposImagen) {
                 $replacements = @($subs | Where-Object { $_.CodLang -eq $pgsGroup.Name -and $_.Origen -eq 'Externo' -and "$($_.Format)" -match '(?i)srt|subrip|utf-8' })
+                # Imágenes sin idioma: valen los SRT del OCR («_sub_<N>_<lang>.srt») de idiomas que no
+                # sustituyen ya a otra pista de imagen con idioma conocido.
+                if ($pgsGroup.Name -eq 'und') {
+                    $replacements += @($subs | Where-Object { $_.Origen -eq 'Externo' -and $_.CodLang -ne 'und' -and $idiomasImagen -notcontains $_.CodLang -and (Split-Path "$($_.ID)" -Leaf) -match '(?i)_sub_\d+_[a-z]{2,3}\.srt$' })
+                }
                 if ($replacements.Count -lt $pgsGroup.Count) { throw "Faltan SRT externos para sustituir todos los PGS de '$($pgsGroup.Name)'. Se conservan los originales; completa el OCR o elige mantener PGS." }
             }
             $subs = @($subs | Where-Object {
