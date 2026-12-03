@@ -21,6 +21,7 @@ if ((Test-Path -LiteralPath $rutaBinHDZ) -and ($env:PATH -notlike "*$rutaBinHDZ*
 . (Join-Path $PSScriptRoot "HDZ-Capturas.ps1")
 . (Join-Path $PSScriptRoot "HDZ-Core.ps1")
 . (Join-Path $PSScriptRoot "HDZ-History.ps1")
+. (Join-Path $PSScriptRoot "HDZ-Ocr.ps1")
 
 # --- HORA EN CONSOLA ---
 # Antepone [HH:mm:ss] al inicio de cada línea que escribe el motor, para ver de un vistazo si una
@@ -3157,8 +3158,80 @@ function Invoke-ExtraccionPGS($origenPistas, $idiomasSubsMantener = $null, $pref
         Write-DiagLinea "Extracción PGS en una pasada falló (exit=$LASTEXITCODE); se repite pista a pista."
         foreach ($pg in $aExtraer) { ffmpeg -nostdin -i $origenPistas -map 0:$($pg.Index) -c copy $pg.Sup -y -v error }
     }
-    foreach ($pg in $aExtraer) { Write-Host "      -> Extraído: $($pg.Sup)" -ForegroundColor Gray }
+    foreach ($pg in $aExtraer) {
+        Write-Host "      -> Extraído: $($pg.Sup)" -ForegroundColor Gray
+        $rutaSup = Join-Path (Get-Location).ProviderPath $pg.Sup
+        if (Test-Path -LiteralPath $rutaSup) { [void]$global:hdzSupsExtraidos.Add($rutaSup) }
+    }
     return $aExtraer.Count
+}
+
+# Motor de OCR elegido en la GUI: LENS_SHARP (por defecto), LENS_STANDALONE o MANUAL (pausa
+# para hacerlo a mano en un editor externo, el comportamiento de siempre).
+$global:hdzSupsExtraidos = [System.Collections.Generic.List[string]]::new()
+$global:hdzOcrFallido = @{}   # prefijo de vídeo -> $true si alguna pista no pudo convertirse
+function Get-HdzMotorOcr($valor) {
+    $v = "$valor".Trim().ToUpperInvariant()
+    if ($v -in @('LENS_SHARP', 'LENS_STANDALONE', 'MANUAL')) { return $v }
+    return 'LENS_SHARP'
+}
+function Get-HdzNombreMotorOcr($motor) {
+    switch ($motor) { 'LENS_STANDALONE' { 'Google Lens Standalone' } 'MANUAL' { 'manual (pausa)' } default { 'Google Lens Sharp' } }
+}
+
+# OCR automático de los .sup extraídos (los pendientes en $global:hdzSupsExtraidos) a .srt con
+# el mismo nombre, que es el que el montaje ya sabe recoger. Una pista que falla se queda como
+# PGS (se registra la incidencia y su vídeo no podrá borrar los PGS). Devuelve los SRT creados.
+function Invoke-HdzOcrPendientes($motor) {
+    $sups = @($global:hdzSupsExtraidos)
+    $global:hdzSupsExtraidos.Clear()
+    if ($sups.Count -eq 0) { return 0 }
+    Write-Host "`n[>>] OCR de subtítulos PGS con $(Get-HdzNombreMotorOcr $motor) ($($sups.Count) pista(s))..." -ForegroundColor Cyan
+    Write-Host "   (Las imágenes de los subtítulos se envían a Google Lens: hace falta internet.)" -ForegroundColor DarkGray
+    $creados = 0; $n = 0
+    foreach ($sup in $sups) {
+        $n++
+        $nombre = Split-Path $sup -Leaf
+        $prefijo = $nombre -replace '(?i)_sub_\d+_[^_]+\.sup$', ''
+        $srt = [IO.Path]::ChangeExtension($sup, '.srt')
+        if (Test-Path -LiteralPath $srt) {
+            Write-Host "   -> Ya existe $(Split-Path $srt -Leaf); se usa tal cual." -ForegroundColor DarkGray
+            $creados++; continue
+        }
+        Write-Host "   -> [$n/$($sups.Count)] $nombre" -ForegroundColor Gray
+        $etiqueta = "OCR $n/$($sups.Count): $nombre"
+        Set-ProgresoGui2 0 $etiqueta
+        # Sin GetNewClosure: el bloque se ejecuta dentro de Convert-HdzSupASrt y ve $etiqueta por
+        # ámbito dinámico; un cierre perdería el acceso a las funciones del script.
+        $progreso = { param($hechos, $total)
+            $pct = if ($total -gt 0) { [int](100 * $hechos / $total) } else { 0 }
+            Set-ProgresoGui2 $pct "$etiqueta ($hechos/$total)"
+        }
+        $r = $null
+        try { $r = Convert-HdzSupASrt -Sup $sup -Motor $motor -Srt $srt -Progreso $progreso }
+        catch { $r = [PSCustomObject]@{ Srt = $null; Lineas = 0; Total = 0; Fallidos = 0; Error = "$($_.Exception.Message)"; Log = '' } }
+        if ($r.Log) { Write-DiagLinea "OCR $nombre ($motor): $($r.Log.Trim())" }
+        # Más de un 10 % de imágenes sin leer: el SRT tendría huecos, mejor conservar el PGS.
+        if ($r.Srt -and $r.Total -gt 0 -and ($r.Fallidos / $r.Total) -gt 0.10) {
+            Remove-Item -LiteralPath $r.Srt -Force -ErrorAction SilentlyContinue
+            $r.Error = "Google Lens no pudo leer $($r.Fallidos) de $($r.Total) subtítulos."
+            $r.Srt = $null
+        }
+        if ($r.Srt) {
+            $creados++
+            Write-Host "      -> $(Split-Path $r.Srt -Leaf): $($r.Lineas) subtítulos" -ForegroundColor Green
+            if ($r.Fallidos -gt 0) {
+                Write-Host "      [!] $($r.Fallidos) subtítulo(s) no se pudieron leer y faltan en el SRT." -ForegroundColor Yellow
+                Add-Incidencia $prefijo "OCR de $nombre`: $($r.Fallidos) de $($r.Total) subtítulos no se pudieron leer y faltan en el SRT."
+            }
+        } else {
+            $global:hdzOcrFallido[$prefijo] = $true
+            Write-Host "      [!] OCR fallido: $($r.Error) Se conserva el PGS." -ForegroundColor Yellow
+            Add-Incidencia $prefijo "OCR de $nombre falló ($($r.Error)). Se conserva el subtítulo PGS original."
+        }
+    }
+    Set-ProgresoGui2 -1
+    return $creados
 }
 
 # Construye la lista bruta de pistas (internas + externas) con todos sus metadatos
@@ -4626,6 +4699,7 @@ if ($existeCasoDolbyDTS) {
 # =========================================================================
 $decisionExtraerPGS = $false       # ¿extraer PGS para OCR?
 $decisionConservarPGS = "CONSERVAR_PGS"  # tras convertir: conservar PGS o solo SRT
+$motorOcrPGS = Get-HdzMotorOcr (Get-CfgGui "MotorOcrPGS")   # LENS_SHARP / LENS_STANDALONE / MANUAL
 $pgsYaExtraidos = $false           # marca para que el bucle no vuelva a extraer/pausar
 if ($modoLote -eq "HOMOGENEO" -and -not $talCual) {
     # ¿Hay PGS en algún archivo del lote?
@@ -4641,10 +4715,10 @@ if ($modoLote -eq "HOMOGENEO" -and -not $talCual) {
     if ($hayPgsEnLote) {
         $cfgExtraer = Get-CfgGui "ExtraerPGS"
         $rExtraer = if ($null -ne $cfgExtraer) {
-            Write-Host "`n[GUI] Extraer PGS para OCR en Subtitle Edit: $(if ($cfgExtraer) { 'Sí' } else { 'No' }) (configuración)." -ForegroundColor DarkGray
+            Write-Host "`n[GUI] Convertir PGS a SRT por OCR: $(if ($cfgExtraer) { "Sí, con $(Get-HdzNombreMotorOcr $motorOcrPGS)" } else { 'No' }) (configuración)." -ForegroundColor DarkGray
             if ($cfgExtraer) { "S" } else { "N" }
         } else {
-            Read-Host "`n[?] Hay subtítulos PGS en el lote. ¿Extraerlos para OCR en Subtitle Edit? (S/N)"
+            Read-Host "`n[?] Hay subtítulos PGS en el lote. ¿Convertirlos a SRT por OCR con $(Get-HdzNombreMotorOcr $motorOcrPGS)? (S/N)"
         }
         if ($rExtraer -match "^[sS]") {
             $decisionExtraerPGS = $true
@@ -4697,9 +4771,13 @@ if ($modoLote -eq "HOMOGENEO" -and $decisionExtraerPGS) {
             }
         }
     }
-    if ($totalExtraidos -gt 0) {
+    if ($totalExtraidos -gt 0 -and $motorOcrPGS -ne 'MANUAL') {
+        Set-ProgresoGui $global:gPct "OCR de subtítulos PGS"
+        [void](Invoke-HdzOcrPendientes $motorOcrPGS)
+    } elseif ($totalExtraidos -gt 0) {
+        $global:hdzSupsExtraidos.Clear()
         Write-Host "`n=======================================================" -ForegroundColor Magenta
-        Write-Host " PAUSA: Pásalos por Subtitle Edit y guarda los .srt en la carpeta en la que tienes el video." -ForegroundColor Yellow
+        Write-Host " PAUSA: Conviértelos a SRT con tu editor de subtítulos y guarda los .srt en la carpeta en la que tienes el video." -ForegroundColor Yellow
         Write-Host " (Se procesará todo el lote sin más interrupciones al continuar.)" -ForegroundColor Yellow
         Write-Host "=======================================================" -ForegroundColor Magenta
         Read-Host "Presiona ENTER cuando hayas terminado para continuar el montaje..."
@@ -4915,11 +4993,12 @@ foreach ($grupo in $grupos) {
             foreach ($mkv in $origenesPistas) { if (Test-TienePGS $mkv) { $tienePgsEste = $true; break } }
             if ($tienePgsEste) {
                 $cfgExtraerH = if ($pfDec -and ($pfDec.PSObject.Properties.Name -contains "ExtraerPGS")) { [bool]$pfDec.ExtraerPGS } else { Get-CfgGui "ExtraerPGS" }
+                $motorOcrHetero = if ($pfDec -and $pfDec.MotorOcr) { Get-HdzMotorOcr $pfDec.MotorOcr } else { $motorOcrPGS }
                 $rEx = if ($null -ne $cfgExtraerH) {
-                    Write-Host "`n[GUI] Extraer PGS para OCR: $(if ($cfgExtraerH) { 'Sí' } else { 'No' }) (configuración)." -ForegroundColor DarkGray
+                    Write-Host "`n[GUI] Convertir PGS a SRT por OCR: $(if ($cfgExtraerH) { "Sí, con $(Get-HdzNombreMotorOcr $motorOcrHetero)" } else { 'No' }) (configuración)." -ForegroundColor DarkGray
                     if ($cfgExtraerH) { "S" } else { "N" }
                 } else {
-                    Read-Host "`n[?] Este archivo tiene subtítulos PGS. ¿Extraerlos para OCR en Subtitle Edit? (S/N)"
+                    Read-Host "`n[?] Este archivo tiene subtítulos PGS. ¿Convertirlos a SRT por OCR con $(Get-HdzNombreMotorOcr $motorOcrHetero)? (S/N)"
                 }
                 if ($rEx -match "^[sS]") {
                     $decisionExtraerPGSHetero = $true
@@ -4974,6 +5053,9 @@ foreach ($grupo in $grupos) {
                 if ($srtDeEste.Count -eq 0) {
                     Write-Host "`n[i] No se detectaron SRT convertidos; se conservarán los PGS originales de este archivo." -ForegroundColor DarkGray
                     $decisionPGS = "CONSERVAR_PGS"
+                } elseif ($global:hdzOcrFallido.ContainsKey($prefijoEste)) {
+                    Write-Host "`n[i] El OCR de alguna pista falló; se conservarán los PGS originales de este archivo." -ForegroundColor DarkGray
+                    $decisionPGS = "CONSERVAR_PGS"
                 }
             }
         } else {
@@ -4995,16 +5077,24 @@ foreach ($grupo in $grupos) {
                     if (Test-TienePGS $mkv) { $totalEx += Invoke-ExtraccionPGS $mkv $idiomasSubsMantener $prefijoHet; break }
                 }
                 if ($totalEx -gt 0) {
-                    Write-Host "`n=======================================================" -ForegroundColor Magenta
-                    Write-Host " PAUSA: Pásalos por Subtitle Edit y guarda los .srt en la carpeta en la que tienes el video." -ForegroundColor Yellow
-                    Write-Host "=======================================================" -ForegroundColor Magenta
-                    Read-Host "Presiona ENTER cuando hayas terminado para continuar el montaje..."
+                    if ($motorOcrHetero -ne 'MANUAL') {
+                        [void](Invoke-HdzOcrPendientes $motorOcrHetero)
+                    } else {
+                        $global:hdzSupsExtraidos.Clear()
+                        Write-Host "`n=======================================================" -ForegroundColor Magenta
+                        Write-Host " PAUSA: Conviértelos a SRT con tu editor de subtítulos y guarda los .srt en la carpeta en la que tienes el video." -ForegroundColor Yellow
+                        Write-Host "=======================================================" -ForegroundColor Magenta
+                        Read-Host "Presiona ENTER cuando hayas terminado para continuar el montaje..."
+                    }
                     $decisionPGS = $decisionConservarPGSHetero
                     # Si no hay SRT generados para este archivo, forzar conservar
                     $prefHet = [regex]::Escape([System.IO.Path]::GetFileNameWithoutExtension($archivoPrincipal.Name))
                     $srtGen = @(Get-ChildItem -LiteralPath $rutaCarpeta -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "(?i)^${prefHet}_sub_\d+_[a-z]{2,3}\.srt$" })
                     if ($decisionPGS -eq "ELIMINAR_PGS" -and $srtGen.Count -eq 0) {
                         Write-Host "   -> No se detectaron SRT generados; se conservarán los PGS originales." -ForegroundColor DarkGray
+                        $decisionPGS = "CONSERVAR_PGS"
+                    } elseif ($decisionPGS -eq "ELIMINAR_PGS" -and $global:hdzOcrFallido.ContainsKey($prefijoHet)) {
+                        Write-Host "   -> El OCR de alguna pista falló; se conservarán los PGS originales." -ForegroundColor DarkGray
                         $decisionPGS = "CONSERVAR_PGS"
                     }
                 }

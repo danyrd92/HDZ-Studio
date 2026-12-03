@@ -92,7 +92,7 @@ function Initialize-HdzDesign {
  foreach($control in $ui.Values){if($control -is [Windows.Controls.Control]){$control.FocusVisualStyle=$dict['HdzKeyboardFocus'];if($control -is [Windows.Controls.Button] -or $control -is [Windows.Controls.Primitives.ToggleButton]){$control.MinHeight=36}}}
  $ui.lblVersion.Foreground=$win.Resources['SubBrush'];$ui.lblPie.Foreground=$win.Resources['SubBrush'];$ui.lblPie.FontSize=12;$ui.lblSecMontaje.Text='MONTAJE';$ui.lblSecTorrent.Text='PUBLICACIÓN'
  $ui.btnReset.Content='Empezar de Zero';$ui.btnElegirVideos.Content='Elegir vídeos';$ui.btnExaminar.Content='Elegir carpeta';$ui.btnAnadirTemporada.Content='+ Añadir temporada'
- $ui.lblPie.Text='PGS: el OCR manual requiere Subtitle Edit en el PC.'
+ $ui.lblPie.Text='PGS: el OCR a SRT usa Google Lens y necesita internet.'
  $main=[Windows.LogicalTreeHelper]::GetParent($script:barraEntrada);$main.MaxWidth=[double]::PositiveInfinity;$main.HorizontalAlignment='Stretch'
  foreach($old in @(Get-HdzUiTexts $script:barraEntrada | Where-Object Text -eq '📁')){
   $parent=[Windows.LogicalTreeHelper]::GetParent($old);if($parent -is [Windows.Controls.Grid]){[void]$parent.Children.Remove($old);$folder=New-HdzOutlineIcon 'entrada';[Windows.Controls.Grid]::SetColumn($folder,0);[void]$parent.Children.Add($folder)}

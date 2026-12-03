@@ -488,9 +488,11 @@ body.hasPeli .topline{top:calc(var(--appbar) + var(--safe-t) + 46px)}
     <div class="card" id="cardSubsPersonalWeb" style="display:none"><h3><span class="ci">🌍</span>Idiomas (personalizada)</h3><p class="d">Marca los idiomas de subtítulos que quieres conservar.</p><div class="chips" id="subLangs"></div></div>
     <div class="card" id="cardSubsTiposWeb" style="display:none"><h3><span class="ci">🗂</span>Tipos de subtítulos a mantener</h3><p class="d">Desmarca un tipo para quitarlo. Si hay varios del mismo tipo, idioma y formato, se conserva el primero.</p><div class="chips" id="subTipos"></div></div>
     <div class="card" id="cardSubsUnicosWeb" style="display:none"><h3><span class="ci">❔</span>Subtítulos sin señal: ¿forzado o completo?</h3><p class="d">Decide cada subtítulo que no trae esa información.</p><div id="subsUnicosRows"></div></div>
-    <div class="card" id="cardPGSWeb" style="display:none"><h3><span class="ci">🧾</span>Subtítulos PGS (OCR con Subtitle Edit)</h3>
-      <label class="lbl">Extraer PGS para OCR</label>
-      <div class="chips seg" data-group="extraerPGS" style="margin-top:0"><div class="chip" data-v="false">No extraer</div><div class="chip" data-v="true">Sí, extraer y pausar</div></div>
+    <div class="card" id="cardPGSWeb" style="display:none"><h3><span class="ci">🧾</span>Subtítulos PGS (OCR a SRT)</h3>
+      <label class="lbl">Convertir los PGS a SRT</label>
+      <div class="chips seg" data-group="extraerPGS" style="margin-top:0"><div class="chip" data-v="false">No convertir</div><div class="chip" data-v="true">Sí, convertir a SRT</div></div>
+      <label class="lbl">Motor de OCR</label>
+      <div class="chips seg" data-group="motorOcrPGS" style="margin-top:0"><div class="chip" data-v="LENS_SHARP">Lens Sharp</div><div class="chip" data-v="LENS_STANDALONE">Lens Standalone</div><div class="chip" data-v="MANUAL">Manual</div></div>
       <label class="lbl">Qué conservar tras el OCR</label>
       <div class="chips seg" data-group="conservarPGS" style="margin-top:0"><div class="chip" data-v="CONSERVAR_PGS">Mantener PGS + SRT</div><div class="chip" data-v="ELIMINAR_PGS">Solo SRT (borrar PGS)</div></div></div>
     <div class="card" id="cardUndSubsWeb" style="display:none"><h3><span class="ci">🌐</span>Corregir idioma de las pistas de subtítulos</h3><p class="d">Elige el idioma real aunque su código sea erróneo. Automático conserva la identificación original; el archivo de origen no se modifica.</p><details class="undmore mt"><summary>Mostrar subtítulos</summary><div id="undSubsRows"></div></details></div>
@@ -1263,7 +1265,7 @@ function initInterface(){
   const selection=document.createElement('p');selection.id='selectionScope';selection.className='d';document.getElementById('cardCarpeta').append(selection);
   const pairs=document.createElement('div');pairs.id='remixPairs';document.getElementById('remezclaLangs').after(pairs);
   const note=document.createElement('p');note.className='d';note.textContent='Las fuentes aportan las pistas; después se aplican los filtros de idiomas y las conversiones de Audio y Subtítulos.';pairs.before(note);
-  const pg= document.getElementById('cardPGSWeb');const pgNote=document.createElement('p');pgNote.className='hint';pgNote.textContent='Requiere el PC: convierte los .sup con Subtitle Edit y confirma en la consola para continuar. No es OCR automático desde el móvil.';pg.append(pgNote);
+  const pg= document.getElementById('cardPGSWeb');const pgNote=document.createElement('p');pgNote.className='hint';pgNote.textContent='El PC convierte los PGS a SRT con Google Lens sin pausar. Solo el motor «Manual» espera a que confirmes en la consola del PC.';pg.append(pgNote);
   const tor=document.getElementById('sec-torrent');
   const dataCard=cardFor('[data-in="upTitulo"]'),idCard=document.createElement('div');idCard.className='card';idCard.innerHTML='<h3>Identificación TMDB</h3>';
   const idStart=document.querySelector('[data-in="upTmdb"]').closest('.row');let node=idStart;
@@ -1292,7 +1294,7 @@ function initInterface(){
   new MutationObserver(()=>{const txt=document.getElementById('estadoTxt').textContent;details.classList.toggle('hide',!txt);document.getElementById('estadoSummary').textContent=txt?'Ver detalles · '+txt.split('\n')[0]:'Ver detalles del estado';}).observe(document.getElementById('estadoTxt'),{childList:true,subtree:true,characterData:true});
   const copy={'Keywords':'Palabras clave (separadas por comas)','Tipo':'Tipo de release','Banderas':'Etiquetas y opciones del tracker','Subtítulos sin señal: ¿forzado o completo?':'Subtítulos sin tipo definido: ¿forzado o completo?','Análisis del lote':'Archivos y fuentes del trabajo'};
   document.querySelectorAll('label,h3').forEach(el=>{const text=el.textContent.trim();if(copy[text])el.textContent=copy[text];});
-  const hint=document.querySelector('.shint');if(hint)hint.textContent='Configura aquí el montaje. El OCR de PGS requiere Subtitle Edit y confirmar en el PC.';
+  const hint=document.querySelector('.shint');if(hint)hint.textContent='Configura aquí el montaje. El OCR de PGS a SRT se hace solo con Google Lens (necesita internet).';
   document.querySelectorAll('.grphd').forEach(h=>{h.setAttribute('role','button');h.tabIndex=0;h.setAttribute('aria-expanded',!h.parentNode.classList.contains('closed'));h.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();h.click();}};});
   document.querySelectorAll('.grphd').forEach(h=>{const summary=document.createElement('small');summary.className='groupSummary';summary.style.cssText='max-width:38%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';h.querySelector('.chev').before(summary);});
   document.addEventListener('click',e=>{if(e.target.closest('.chip[aria-disabled="true"],.switch[aria-disabled="true"]')){e.preventDefault();e.stopImmediatePropagation();}},true);

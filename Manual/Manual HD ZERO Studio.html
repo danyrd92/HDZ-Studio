@@ -213,7 +213,7 @@
       <div class="navchip"><span class="em">⚙</span><div><b>Ajustes / claves</b> &nbsp;·&nbsp; <span>Credenciales del tracker, host de imágenes y TMDB.</span></div></div>
     </div>
   </div>
-  <div class="tip"><b>Todo se decide en la ventana.</b> Una vez pulses «Iniciar montaje», el proceso corre solo: no te hará preguntas en la consola (la única pausa posible es si eliges hacer OCR de subtítulos PGS).</div>
+  <div class="tip"><b>Todo se decide en la ventana.</b> Una vez pulses «Iniciar montaje», el proceso corre solo: no te hará preguntas en la consola (la única pausa posible es si eliges el OCR manual de subtítulos PGS).</div>
 
   <!-- ============ GENERAL ============ -->
   <h2 id="general"><span class="em">🏠</span>1 · General</h2>
@@ -296,9 +296,9 @@
     <tr><td>Sin idioma definido</td><td>Asigna el idioma de cada subtítulo, o déjalo en <code>und</code>.</td></tr>
     <tr><td>Idiomas a mantener</td><td>Quitar un idioma elimina <b>todos</b> sus subtítulos (forzados y completos). Los audios no se tocan.</td></tr>
     <tr><td>Forzado o completo</td><td>Para subtítulos que aparecen solos en su idioma y no indican su tipo, decides cuál es.</td></tr>
-    <tr><td>Subtítulos PGS (OCR)</td><td>Si eliges extraerlos a <code>.sup</code>, el proceso <b>pausará en consola</b> para que los conviertas a SRT con Subtitle Edit y continúes pulsando ENTER.</td></tr>
+    <tr><td>Subtítulos PGS (OCR)</td><td>Si eliges convertirlos, HDZ los pasa a SRT por OCR con <b>Google Lens</b> sin salir del programa. Hay dos motores: <b>Lens Sharp</b> (integrado, no necesita nada) y <b>Lens Standalone</b> (descarga una vez <code>chrome-lens.exe</code>, ~12 MB). Las imágenes de los subtítulos se envían a Google, así que hace falta internet; las cursivas no se conservan. Con el motor <b>Manual</b> el proceso <b>pausa en consola</b> para que los conviertas tú y continúes pulsando ENTER. Si el OCR de una pista falla, se conserva su PGS.</td></tr>
   </table>
-  <div class="warn"><b>Única pausa del proceso.</b> Salvo que actives el OCR de PGS, el montaje no se detiene en ningún momento.</div>
+  <div class="warn"><b>Única pausa del proceso.</b> Salvo que elijas el OCR manual de PGS, el montaje no se detiene en ningún momento.</div>
 
   <!-- ============ MONTAJE ============ -->
   <h2 id="montaje"><span class="em">▶</span>Iniciar montaje</h2>
@@ -374,7 +374,7 @@
   </div>
   <div class="card">
     <h3 style="margin-top:0">¿Me pregunta cosas en una ventana negra (consola)?</h3>
-    <p>No, salvo que actives el OCR de subtítulos PGS, que pausa para que conviertas a SRT con Subtitle Edit y pulses ENTER. Todo lo demás se decide en la ventana.</p>
+    <p>No, salvo que elijas el OCR manual de subtítulos PGS, que pausa para que conviertas a SRT y pulses ENTER. Con Google Lens (Sharp o Standalone) el OCR se hace solo. Todo lo demás se decide en la ventana.</p>
   </div>
   <div class="card">
     <h3 style="margin-top:0">¿Puedo recuperar mis archivos originales?</h3>

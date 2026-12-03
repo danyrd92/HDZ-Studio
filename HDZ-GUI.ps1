@@ -1610,12 +1610,14 @@ $xaml = @'
               <StackPanel>
                 <Grid>
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                  <TextBlock Style="{StaticResource H}" Text="Subtítulos PGS (OCR con Subtitle Edit)"/>
+                  <TextBlock Style="{StaticResource H}" Text="Subtítulos PGS (OCR a SRT)"/>
                   <TextBlock x:Name="bdgPGS" Style="{StaticResource Bdg}" Grid.Column="1"/>
                 </Grid>
-                <TextBlock Style="{StaticResource D}" Text="Si se extraen, el script PAUSARÁ en la consola para que los conviertas a SRT con Subtitle Edit y continúe al pulsar ENTER."/>
-                <TextBlock Style="{StaticResource Lbl}" Text="¿Extraer los PGS a archivos .sup?"/>
+                <TextBlock Style="{StaticResource D}" Text="Convierte los subtítulos de imagen a SRT con Google Lens, sin salir del programa (las imágenes se envían a Google, hace falta internet). Con «Manual», el montaje PAUSA para que los conviertas tú y sigue al pulsar ENTER."/>
+                <TextBlock Style="{StaticResource Lbl}" Text="¿Convertir los PGS a SRT?"/>
                 <WrapPanel x:Name="chExtraerPGS"/>
+                <TextBlock Style="{StaticResource Lbl}" Text="Motor de OCR"/>
+                <WrapPanel x:Name="chMotorOcrPGS"/>
                 <TextBlock Style="{StaticResource Lbl}" Text="Tras convertirlos a SRT…"/>
                 <WrapPanel x:Name="chConservarPGS" Margin="0,0,0,-8"/>
               </StackPanel>
@@ -2110,7 +2112,7 @@ $refs = @("txtCarpeta","btnExaminar","btnElegirVideos","btnAnadirTemporada","lbl
           "chOrigen","panWeb","chWebTipo","cmbPlataforma","txtPlataformaOtra",
           "panFisico","cmbFormato","txtFormatoOtro","txtEtiquetas","swAplicarTodos",
           "chDefAudio",
-          "chFiltro","wrapIdiomas","wrapTiposSub","panSubsUnicos","chExtraerPGS","chConservarPGS",
+          "chFiltro","wrapIdiomas","wrapTiposSub","panSubsUnicos","chExtraerPGS","chMotorOcrPGS","chConservarPGS",
           "lblEstado","btnIniciar","btnIniciarTodos","btnReset","btnConsola",
           "panProgreso","barProgreso","lblProgreso","lblProgresoPct",
           "panProgreso2","barProgreso2","lblProgreso2","lblProgreso2Pct","gridListado","gripListado",
@@ -2574,8 +2576,14 @@ function Cambiar-ModoFiltroSub {
 }
 foreach ($e in @($script:gruposChips['filtro'])) { $e.Radio.Add_Click({ Cambiar-ModoFiltroSub }) }
 Add-ChipGroup $ui.chExtraerPGS "extraerPGS" @(
-    @{T="No extraer"; V=$false},
-    @{T="Sí, extraer y pausar"; V=$true}
+    @{T="No convertir"; V=$false},
+    @{T="Sí, convertir a SRT"; V=$true}
+)
+# Motores de OCR (HDZ-Ocr.ps1): cliente Lens propio, el ejecutable chrome-lens.exe o a mano.
+Add-ChipGroup $ui.chMotorOcrPGS "motorOcrPGS" @(
+    @{T="Google Lens Sharp"; V="LENS_SHARP"},
+    @{T="Google Lens Standalone"; V="LENS_STANDALONE"},
+    @{T="Manual (pausa)"; V="MANUAL"}
 )
 Add-ChipGroup $ui.chConservarPGS "conservarPGS" @(
     @{T="Mantener PGS + SRT"; V="CONSERVAR_PGS"},
@@ -4649,7 +4657,7 @@ function Snapshot-DecisionesTab {
         AudioTracksExcluded = @($script:audioTrackRows | Where-Object {-not $_.Choice.IsChecked} | ForEach-Object {@{Archivo=$_.Archivo;Id=$_.Id;Index=$_.Index}})
         SubTracksExcluded = @($script:subTrackRows | Where-Object {-not $_.Choice.IsChecked} | ForEach-Object {@{Archivo=$_.Archivo;Id=$_.Id;Index=$_.Index}})
         FiltroLangs = @($script:chipsIdiomas | Where-Object { $_.IsChecked } | ForEach-Object { "$($_.Tag)" })
-        ExtraerPGS = (Get-ChipValor "extraerPGS"); ConservarPGS = (Get-ChipValor "conservarPGS")
+        ExtraerPGS = (Get-ChipValor "extraerPGS"); ConservarPGS = (Get-ChipValor "conservarPGS"); MotorOcr = (Get-ChipValor "motorOcrPGS")
         Und = $und; SubsUnicos = $su
     }
 }
@@ -4669,6 +4677,7 @@ function Restore-DecisionesTab($d) {
     }
     if ($d.ExtraerPGS)   { Set-ChipValor "extraerPGS" $d.ExtraerPGS }
     if ($d.ConservarPGS) { Set-ChipValor "conservarPGS" $d.ConservarPGS }
+    if ($d.MotorOcr)     { Set-ChipValor "motorOcrPGS" $d.MotorOcr }
     if ($d.Filtro)       { Set-ChipValor "filtro" $d.Filtro; Actualizar-Filtro; $script:filtroSubPrevio = Get-ChipValor "filtro" }
     if ($d.Filtro -eq "PERSONALIZADA" -and $d.FiltroLangs) {
         foreach ($tb in $script:chipsIdiomas) { $tb.IsChecked = (@($d.FiltroLangs) -contains "$($tb.Tag)") }
@@ -4738,6 +4747,7 @@ function Aplicar-DecisionesComunes($c) {
     if ($d.DefAudio)     { Set-ChipValor "defAudio" $d.DefAudio }
     if ($d.ExtraerPGS)   { Set-ChipValor "extraerPGS" $d.ExtraerPGS }
     if ($d.ConservarPGS) { Set-ChipValor "conservarPGS" $d.ConservarPGS }
+    if ($d.MotorOcr)     { Set-ChipValor "motorOcrPGS" $d.MotorOcr }
     if ($d.Filtro)       { Set-ChipValor "filtro" $d.Filtro; Actualizar-Filtro; $script:filtroSubPrevio = Get-ChipValor "filtro" }
     if ($d.Filtro -eq "PERSONALIZADA") {
         foreach ($tb in $script:chipsIdiomas) { if (@($c.SubLangsTodos) -contains "$($tb.Tag)") { $tb.IsChecked = (@($d.FiltroLangs) -contains "$($tb.Tag)") } }
@@ -9079,6 +9089,7 @@ function Iniciar-Montaje($scope) {
     if ($undSeleccion.Count -gt 0) { $cfg.IdiomasUndPistas = @($undSeleccion) }
     $v = Get-ChipValor "extraerPGS";   if ($null -ne $v) { $cfg.ExtraerPGS = $v }
     $v = Get-ChipValor "conservarPGS"; if ($null -ne $v) { $cfg.DecisionConservarPGS = $v }
+    $v = Get-ChipValor "motorOcrPGS";  if ($null -ne $v) { $cfg.MotorOcrPGS = $v }
 
     if ($filtroVal -eq "PERSONALIZADA") { $cfg.IdiomasSubsMantener = @($idiomasMarcados) }
     elseif ($null -ne $filtroVal)       { $cfg.IdiomasSubsMantener = $filtroVal }
@@ -9250,7 +9261,7 @@ function Iniciar-Montaje($scope) {
             $dec = [ordered]@{
                 DefAudio = $d.DefAudio; Filtro = $filtroEf
                 AudioLangs = @($d.AudioLangs)
-                ExtraerPGS = [bool]$d.ExtraerPGS; ConservarPGS = $d.ConservarPGS
+                ExtraerPGS = [bool]$d.ExtraerPGS; ConservarPGS = $d.ConservarPGS; MotorOcr = $d.MotorOcr
             }
             foreach ($arch in @($tb.Archivos)) { 
                 $nombre = if ($arch.Name) { $arch.Name } else { Split-Path $arch -Leaf }
@@ -10602,7 +10613,7 @@ function Listar-CarpetaAgenteCore($p, $filtro = "video") {
         return [ordered]@{ path = "$p"; up = "$up"; dirs = $dirs; files = $files; filtro = "$filtro" }
     } catch { return [ordered]@{ path = "$p"; up = ""; dirs = @(); files = @(); filtro = "$filtro"; error = "$($_.Exception.Message)" } }
 }
-$script:agGruposChip = @('modoVideo','modoLote','originales','sufijo','etqIdioma','torrent','origen','webTipo','capturasProy','defAudio','filtro','extraerPGS','conservarPGS','hostImg')
+$script:agGruposChip = @('modoVideo','modoLote','originales','sufijo','etqIdioma','torrent','origen','webTipo','capturasProy','defAudio','filtro','extraerPGS','motorOcrPGS','conservarPGS','hostImg')
 function _agMapSwitch { @{ remezcla=$ui.swRemezcla; proyecto=$ui.swProyecto; serie=$ui.swSerie; aplicarTodos=$ui.swAplicarTodos } }
 function _agMapCombo  { @{ plataforma=$ui.cmbPlataforma; formato=$ui.cmbFormato; upCategoria=$ui.upCategoria; upTipo=$ui.upTipo; upResolucion=$ui.upResolucion; numCapturas=$ui.cmbNumCapturas; epsPorVideo=$ui.cmbEpsPorVideo } }
 $script:agFlags = @('upAnon','upPersonal','upAudioEd','upProper','upDV','upHDR10P','upHDR10','upModQueue')
