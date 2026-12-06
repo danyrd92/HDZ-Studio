@@ -38,6 +38,39 @@ Assert-HdzRemixDurations $source @($donor)
 Assert-HdzFreeSpace $testRoot 1MB
 Must-Throw { Assert-HdzMux $source 3 0 $donor } 'No detectó una pista ausente'
 
+# Remezcla con duraciones distintas: solo se acepta si el audio demuestra que es el mismo montaje
+# (caso real: mismo WEB-DL con una cola de créditos de doblaje 8 s más larga).
+function New-SyncFixture([string]$Name, [string]$Filter, [string]$Language = 'eng') {
+    $path = Join-Path $testRoot "$Name.mkv"
+    & ffmpeg -v error -f lavfi -i 'anoisesrc=d=200:c=pink:seed=7:r=16000' -f lavfi -i 'anoisesrc=d=30:c=pink:seed=9:r=16000' -filter_complex $Filter -map '[o]' -c:a aac -metadata:s:a:0 "language=$Language" $path
+    Assert ($LASTEXITCODE -eq 0) "No se pudo crear $Name"
+    return $path
+}
+$cut = New-SyncFixture 'cut' '[1]anullsink;[0]anull[o]'
+$tail = New-SyncFixture 'tail' '[1]atrim=0:6[x];[0][x]concat=n=2:v=0:a=1[o]'
+$tailSpa = New-SyncFixture 'tail-spa' '[1]atrim=0:6[x];[0][x]concat=n=2:v=0:a=1[o]' 'spa'
+$intro = New-SyncFixture 'intro' '[1]atrim=0:6[x];[x][0]concat=n=2:v=0:a=1[o]'
+$middle = New-SyncFixture 'middle' '[0]asplit[p][q];[p]atrim=0:100[a];[q]atrim=100,asetpts=PTS-STARTPTS[b];[1]atrim=0:6[x];[a][x][b]concat=n=3:v=0:a=1[o]'
+$long = New-SyncFixture 'long' '[1]atrim=0:20[x];[0][x]concat=n=2:v=0:a=1[o]'
+$silent = New-SyncFixture 'silent' '[1]anullsink;[0]volume=0,apad=pad_dur=6[o]'
+$silentCut = New-SyncFixture 'silent-cut' '[1]anullsink;[0]volume=0[o]'
+Assert-HdzRemixDurations $cut @($cut, $tail)
+Assert ($script:hdzRemixRanges[$cut][1] -gt 205) 'No recuerda las duraciones verificadas'
+Assert-HdzRemixDurations $tail @($cut)
+Must-Throw { Assert-HdzRemixDurations $cut @($tailSpa) } 'Acepta duraciones distintas sin idioma común'
+Must-Throw { Assert-HdzRemixDurations $cut @($intro) } 'Acepta una introducción añadida'
+Must-Throw { Assert-HdzRemixDurations $cut @($middle) } 'Acepta una escena añadida'
+Must-Throw { Assert-HdzRemixDurations $cut @($long) } 'Acepta una diferencia excesiva'
+Must-Throw { Assert-HdzRemixDurations $silentCut @($silent) } 'El silencio se toma como prueba de sincronía'
+Assert (-not $script:hdzRemixRanges.ContainsKey($cut)) 'Conserva una verificación anterior tras un rechazo'
+# El MKV final puede durar como cualquiera de las fuentes verificadas, y nada más.
+$muxed = Join-Path $testRoot 'muxed-tail.mkv'
+& ffmpeg -v error -f lavfi -i 'color=c=blue:s=64x36:r=5:d=200' -i $tail -map 0:v -map 1:a -c:v libx264 -preset ultrafast -c:a copy $muxed
+Assert ($LASTEXITCODE -eq 0) 'No se pudo crear el montaje con cola'
+Must-Throw { Assert-HdzMux $muxed 1 0 $cut } 'Acepta otra duración final sin verificación previa'
+Assert-HdzRemixDurations $cut @($tail)
+Assert-HdzMux $muxed 1 0 $cut
+
 # Una carátula PNG/JPEG adjunta no es un segundo vídeo, pero tampoco puede
 # sustituir al vídeo principal. Fixtures reales: reproduce el fallo de Chompoo.
 foreach ($extension in @('png','jpg')) {

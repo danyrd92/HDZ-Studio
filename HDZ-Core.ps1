@@ -134,7 +134,9 @@ function Assert-HdzMux([string]$Path, [int]$AudioCount, [int]$SubtitleCount, [st
         $rawSource = & ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 $Source 2>$null
         $sourceDuration = 0.0
         if ($LASTEXITCODE -ne 0 -or -not [double]::TryParse("$rawSource", [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$sourceDuration)) { throw 'No se puede comprobar la duración de origen.' }
-        if ([math]::Abs($duration - $sourceDuration) -gt [math]::Max(3, $sourceDuration * 0.001)) { throw 'La duración final difiere del vídeo original. Se conservan los originales.' }
+        $range = if ($script:hdzRemixRanges -and $script:hdzRemixRanges.ContainsKey($Source)) { $script:hdzRemixRanges[$Source] } else { @($sourceDuration, $sourceDuration) }
+        $margin = [math]::Max(3, $sourceDuration * 0.001)
+        if ($duration -lt $range[0] - $margin -or $duration -gt $range[1] + $margin) { throw 'La duración final difiere del vídeo original. Se conservan los originales.' }
     }
 }
 
@@ -176,15 +178,108 @@ function Assert-HdzFreeSpace([string]$Directory, [long]$RequiredBytes) {
     if ($available -lt $RequiredBytes) { throw "No hay espacio suficiente en $driveRoot. Necesario: $([math]::Round($RequiredBytes/1GB,2)) GB; libre: $([math]::Round($available/1GB,2)) GB. Originales intactos." }
 }
 
+# Parecido (0..1) del mismo tramo de audio en dos archivos, admitiendo ±80 ms (retardos de códec, inapreciables).
+# $null = tramo en silencio en ambos: no demuestra nada.
+function Get-HdzAudioMatch([string]$FileA, [int]$IndexA, [string]$FileB, [int]$IndexB, [double]$Start, [double]$Length) {
+    if (-not ('HdzAudio.Match' -as [type])) {
+        Add-Type -TypeDefinition @'
+namespace HdzAudio {
+    public static class Match {
+        static double[] Load(byte[] raw) {
+            var s = new double[raw.Length / 2]; double mean = 0;
+            for (int i = 0; i < s.Length; i++) { s[i] = System.BitConverter.ToInt16(raw, i * 2); mean += s[i]; }
+            if (s.Length > 0) mean /= s.Length;
+            for (int i = 0; i < s.Length; i++) s[i] -= mean;
+            return s;
+        }
+        static double Rms(double[] s) { double e = 0; foreach (var v in s) e += v * v; return s.Length == 0 ? 0 : System.Math.Sqrt(e / s.Length); }
+        // -1 = silencio en ambos
+        public static double Compare(byte[] rawA, byte[] rawB, int maxLag) {
+            var a = Load(rawA); var b = Load(rawB);
+            bool quietA = Rms(a) < 20, quietB = Rms(b) < 20;
+            if (quietA && quietB) return -1;
+            if (quietA || quietB) return 0;
+            double best = 0;
+            for (int lag = -maxLag; lag <= maxLag; lag++) {
+                int from = System.Math.Max(0, -lag), to = System.Math.Min(a.Length, b.Length - lag);
+                double ab = 0, aa = 0, bb = 0;
+                for (int i = from; i < to; i++) { double x = a[i], y = b[i + lag]; ab += x * y; aa += x * x; bb += y * y; }
+                if (aa > 0 && bb > 0) best = System.Math.Max(best, ab / System.Math.Sqrt(aa * bb));
+            }
+            return best;
+        }
+    }
+}
+'@
+    }
+    $rate = 4000; $inv = [Globalization.CultureInfo]::InvariantCulture
+    $clips = foreach ($item in @(@{ File = $FileA; Index = $IndexA }, @{ File = $FileB; Index = $IndexB })) {
+        $tmp = Join-Path ([IO.Path]::GetTempPath()) ("hdz_sync_$([guid]::NewGuid().ToString('N')).raw")
+        try {
+            & ffmpeg -nostdin -v error -y -ss $Start.ToString('0.###', $inv) -t $Length.ToString('0.###', $inv) -i $item.File -map "0:$($item.Index)" -ac 1 -ar $rate -f s16le $tmp 2>$null | Out-Null
+            $bytes = if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $tmp)) { [IO.File]::ReadAllBytes($tmp) } else { [byte[]]::new(0) }
+            # Un tramo incompleto (error de lectura o pista más corta) no puede darse por bueno.
+            if ($bytes.Length -lt $rate * 2 * $Length * 0.9) { return 0.0 }
+            , $bytes
+        } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    }
+    $score = [HdzAudio.Match]::Compare($clips[0], $clips[1], [int]($rate * 0.08))
+    if ($score -lt 0) { return $null }
+    return $score
+}
+
+# ¿Están sincronizadas dos versiones? Compara el audio de un mismo idioma repartido por toda la
+# película: un corte, un logo añadido u otra velocidad descuadran los tramos siguientes.
+function Test-HdzSameCut([string]$FileA, [string]$FileB, [double]$Shortest) {
+    $tracks = foreach ($file in @($FileA, $FileB)) {
+        $raw = & ffprobe -v error -select_streams a -show_entries stream=index:stream_tags=language -of json $file 2>$null
+        if ($LASTEXITCODE -ne 0) { return $false }
+        , @((($raw -join "`n") | ConvertFrom-Json).streams | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ Index = [int]$_.index; Language = (Convert-HdzLanguage "$($_.tags.language)") } })
+    }
+    $length = [math]::Min(20, $Shortest / 25)
+    foreach ($a in $tracks[0]) {
+        foreach ($b in @($tracks[1] | Where-Object Language -eq $a.Language)) {
+            $matched = 0; $failed = $false
+            foreach ($point in 0.03, 0.15, 0.3, 0.45, 0.6, 0.75, 0.87, 0.95) {
+                $score = Get-HdzAudioMatch $FileA $a.Index $FileB $b.Index ($Shortest * $point) $length
+                if ($null -eq $score) { continue }
+                if ($score -lt 0.6) { $failed = $true; break }
+                $matched++
+            }
+            if (-not $failed -and $matched -ge 5) { return $true }
+        }
+    }
+    return $false
+}
+
+# Vídeo principal -> duraciones mínima y máxima de sus fuentes, solo si el audio demostró que están
+# sincronizadas. Assert-HdzMux lo usa: según las pistas elegidas, el MKV dura como una u otra.
+$script:hdzRemixRanges = @{}
+
 function Assert-HdzRemixDurations([string]$Video, [string[]]$Sources) {
-    $reference = $null
+    $reference = $null; $shortest = 0.0; $longest = 0.0; $verified = $false
+    $script:hdzRemixRanges.Remove($Video)
     foreach ($file in @($Video) + @($Sources | Where-Object { $_ -ne $Video } | Select-Object -Unique)) {
         $raw = & ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 $file 2>$null
         $seconds = 0.0
         if ($LASTEXITCODE -ne 0 -or -not [double]::TryParse("$raw", [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$seconds) -or $seconds -le 0) { throw "No se puede comprobar la duración de '$(Split-Path $file -Leaf)'." }
-        if ($null -eq $reference) { $reference = $seconds }
-        elseif ([math]::Abs($seconds - $reference) -gt [math]::Max(3, $reference * 0.001)) { throw "Las versiones de la remezcla tienen duraciones diferentes: '$(Split-Path $file -Leaf)' ($seconds s frente a $reference s). Revisa que sean el mismo montaje; no se ha cambiado ningún original." }
+        if ($null -eq $reference) { $reference = $shortest = $longest = $seconds; continue }
+        $difference = [math]::Abs($seconds - $reference)
+        if ($difference -gt [math]::Max(3, $reference * 0.001)) {
+            $detail = "'$(Split-Path $file -Leaf)' ($seconds s frente a $reference s)"
+            # Más de un 5 % ya no es una cola de créditos: ni se intenta.
+            $sameCut = $false
+            if ($difference -le $reference * 0.05) {
+                Write-Host "   Duraciones diferentes: $detail. Comparando el audio para saber si es el mismo montaje..." -ForegroundColor DarkGray
+                $sameCut = Test-HdzSameCut $Video $file ([math]::Min($seconds, $reference))
+            }
+            if (-not $sameCut) { throw "Las versiones de la remezcla tienen duraciones diferentes: $detail, y el audio no confirma que estén sincronizadas. Revisa que sean el mismo montaje; no se ha cambiado ningún original." }
+            Write-Host "   [AVISO] El audio coincide en toda la película: es el mismo montaje y solo cambia el final. Se continúa." -ForegroundColor Yellow
+            $verified = $true
+        }
+        $shortest = [math]::Min($shortest, $seconds); $longest = [math]::Max($longest, $seconds)
     }
+    if ($verified) { $script:hdzRemixRanges[$Video] = @($shortest, $longest) }
 }
 
 # --- Subtítulos de texto: tipo (completo / forzado / SDH) y variante del español por el contenido ---
