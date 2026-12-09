@@ -2643,6 +2643,10 @@ function Invoke-FusionDolbyVision($archivoDV, $archivoHDR10) {
             "-map", "0:v:0", "-c:v", "copy", "-bsf:v", "hevc_mp4toannexb",
             "-f", "hevc", $tmpRpuPipe, "-y"
         )
+        # Callbacks SIN GetNewClosure: desde PowerShell 7.6.11, un cierre creado en un script lanzado
+        # con «& HDZnew.ps1» (así lo arranca la GUI) ya no ve las funciones del motor y fallaba con
+        # «Set-ProgresoFusion no se reconoce». Invoke-ProcesoMonitorizado ejecuta el bloque desde esta
+        # función, así que $duracionTotal, $erroresFf2 y $rpuWatch se resuelven por el ámbito dinámico.
         $exit1 = Invoke-ProcesoMonitorizado "ffmpeg" $argsFf1 ({
             param($line)
             if ($line -match '^out_time_ms=(\d+)' -and $duracionTotal -gt 0) {
@@ -2650,7 +2654,7 @@ function Invoke-FusionDolbyVision($archivoDV, $archivoHDR10) {
                 $pct = [Math]::Min(33, [int](($secs / $duracionTotal) * 33))
                 Set-ProgresoFusion $pct 'Paso 1/3: extrayendo HEVC del archivo DV (respaldo)…'
             }
-        }.GetNewClosure())
+        })
         if ($exit1 -ne 0 -or -not (Test-Path -LiteralPath $tmpRpuPipe)) {
             Write-Progress -Activity $actividad -Completed
             Set-ProgresoGui2 -1
@@ -2662,7 +2666,7 @@ function Invoke-FusionDolbyVision($archivoDV, $archivoHDR10) {
         $rpuWatch=[Diagnostics.Stopwatch]::StartNew()
         $exitRpu=Invoke-ProcesoMonitorizado 'dovi_tool' @('-m','3','extract-rpu',$tmpRpuPipe,'-o',$fRpu) $null ({
             Set-ProgresoFusion 34 "Paso 1/3: aislando metadata Dolby Vision · $([int]$rpuWatch.Elapsed.TotalSeconds) s"
-        }.GetNewClosure())
+        })
         Remove-Item -LiteralPath $tmpRpuPipe -Force -ErrorAction SilentlyContinue
         $rpuOK = $exitRpu -eq 0 -and (Test-Path -LiteralPath $fRpu) -and ((Get-Item -LiteralPath $fRpu).Length -ge 100)
     }
@@ -2697,7 +2701,7 @@ function Invoke-FusionDolbyVision($archivoDV, $archivoHDR10) {
         } elseif ($line -and $line -notmatch '^[a-z_]+=') {
             if ($erroresFf2.Count -lt 12) { $erroresFf2.Add($line) }
         }
-    }.GetNewClosure()
+    }   # sin GetNewClosure (ver la fase 1)
     # Hasta 2 intentos: un bloqueo transitorio del fichero de salida (justo tras la fase 1) se resuelve
     # solo tras una pausa corta. Antes de cada intento se borra la base por si quedó a medias.
     $exit2 = 0

@@ -272,7 +272,8 @@ function New-HdzCapturas {
                 }
             }
             @($rutas | Where-Object { $_ })
-        }.GetNewClosure()
+        }   # Sin GetNewClosure: desde PowerShell 7.6.11 un cierre no ve el Write-Host con hora del motor.
+            # Solo se invoca dentro de esta función, así que sus variables llegan por el ámbito dinámico.
 
         # Calcula N segundos objetivo repartidos por igual en [inicio..fin].
         # Con N=1 se utiliza el centro de la ventana.
