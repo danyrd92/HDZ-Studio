@@ -2586,6 +2586,92 @@ function Invoke-HdzRpuPipe([string]$inputFile, [string]$outputFile, [double]$dur
     }
 }
 
+# Fotogramas reales de la pista de vídeo (cuenta paquetes: lee el archivo, no decodifica).
+function Get-HdzFotogramasVideo([string]$ruta) {
+    $n = "$(& ffprobe -v error -select_streams v:0 -count_packets -show_entries stream=nb_read_packets -of csv=p=0 "$ruta" 2>$null)".Trim().TrimEnd(',')
+    $v = 0L
+    if ([long]::TryParse($n, [ref]$v)) { return $v }
+    return -1L
+}
+
+function Get-HdzDimensionesVideo([string]$ruta) {
+    $t = "$(& ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x "$ruta" 2>$null)".Trim()
+    if ($t -match '^(\d+)x(\d+)') { return [pscustomobject]@{ Ancho = [int]$Matches[1]; Alto = [int]$Matches[2] } }
+    return $null
+}
+
+# Número de RPU (uno por fotograma) del fichero .rpu, según «dovi_tool info -s».
+function Get-HdzFotogramasRpu([string]$rpu) {
+    $txt = (& dovi_tool info -i "$rpu" -s 2>&1 | Out-String)
+    if ($txt -match '(?m)^\s*Frames:\s*(\d+)') { return [long]$Matches[1] }
+    return -1L
+}
+
+# ¿Puede la capa DV ($rpu, ya extraída de $dvRuta) ir sobre la base HDR10 ($hdrRuta)?
+#  · Fotogramas: el RPU y la pista HDR10 deben tener exactamente los mismos. Si no, son montajes
+#    distintos y la capa quedaría desfasada: no se fusiona.
+#  · Resolución: si difiere, devuelve las escalas para ajustar las bandas negras (L5) del RPU.
+#    Solo se escala si la proporción es la misma (p. ej. 1080p → 2160p); si no, se avisa.
+function Test-HdzEncajeDolbyVision([string]$dvRuta, [string]$hdrRuta, [string]$rpu) {
+    $r = [pscustomobject]@{ Ok = $false; Motivo = ''; Fotogramas = 0L; Escala = $false; EscalaX = 1.0; EscalaY = 1.0; AvisoEscala = '' }
+    $fRpu = Get-HdzFotogramasRpu $rpu
+    $fHdr = Get-HdzFotogramasVideo $hdrRuta
+    if ($fRpu -le 0 -or $fHdr -le 0) {
+        $r.Motivo = "no se pudieron contar los fotogramas (capa DV: $fRpu, HDR10: $fHdr)."
+        return $r
+    }
+    if ($fRpu -ne $fHdr) {
+        $r.Motivo = "la capa Dolby Vision tiene $fRpu fotogramas y el HDR10 $fHdr (diferencia de $($fRpu - $fHdr)). " +
+                    "Son montajes distintos (otro logo, otros créditos…): la capa quedaría desfasada. No se fusiona."
+        return $r
+    }
+    $r.Ok = $true; $r.Fotogramas = $fHdr
+    $dDv = Get-HdzDimensionesVideo $dvRuta
+    $dHdr = Get-HdzDimensionesVideo $hdrRuta
+    if ($dDv -and $dHdr -and ($dDv.Ancho -ne $dHdr.Ancho -or $dDv.Alto -ne $dHdr.Alto)) {
+        $ex = $dHdr.Ancho / [double]$dDv.Ancho
+        $ey = $dHdr.Alto / [double]$dDv.Alto
+        if ([Math]::Abs($ex - $ey) / $ex -le 0.01) {
+            $r.Escala = $true; $r.EscalaX = $ex; $r.EscalaY = $ey
+        } else {
+            $r.AvisoEscala = "la versión DV ($($dDv.Ancho)x$($dDv.Alto)) y la HDR10 ($($dHdr.Ancho)x$($dHdr.Alto)) no tienen la misma proporción; las bandas negras (L5) de la capa se dejan como vienen."
+        }
+    }
+    return $r
+}
+
+# Escala las bandas negras (L5, en píxeles) de un RPU a otra resolución: exporta el L5 como
+# configuración de «dovi_tool editor», multiplica los márgenes y lo reaplica en $rpuSalida.
+function Set-HdzAreaActivaEscalada([string]$rpuEntrada, [string]$rpuSalida, [double]$escalaX, [double]$escalaY) {
+    $json = [IO.Path]::ChangeExtension($rpuSalida, '.l5.json')
+    $jsonEsc = [IO.Path]::ChangeExtension($rpuSalida, '.l5esc.json')
+    try {
+        $null = & dovi_tool export -i "$rpuEntrada" -d "level5=$json" 2>&1
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $json)) { return [pscustomobject]@{ Ok = $false; Detalle = 'no se pudo leer el área activa (L5) de la capa; se deja como viene.' } }
+        $cfg = Get-Content -LiteralPath $json -Raw | ConvertFrom-Json
+        $presets = @($cfg.active_area.presets)
+        if (-not $cfg.active_area -or $presets.Count -eq 0) { return [pscustomobject]@{ Ok = $false; Detalle = 'la capa no trae área activa (L5); no hay bandas que ajustar.' } }
+        $antes = @(); $despues = @()
+        foreach ($p in $presets) {
+            $antes += "$($p.top)/$($p.bottom)/$($p.left)/$($p.right)"
+            $p.top    = [int][Math]::Round($p.top * $escalaY)
+            $p.bottom = [int][Math]::Round($p.bottom * $escalaY)
+            $p.left   = [int][Math]::Round($p.left * $escalaX)
+            $p.right  = [int][Math]::Round($p.right * $escalaX)
+            $despues += "$($p.top)/$($p.bottom)/$($p.left)/$($p.right)"
+        }
+        # crop=false: que el editor no ponga a cero los fotogramas que el export no cubra.
+        $cfg.active_area.crop = $false
+        [IO.File]::WriteAllText($jsonEsc, ($cfg | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
+        $null = & dovi_tool editor -i "$rpuEntrada" -j "$jsonEsc" -o "$rpuSalida" 2>&1
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $rpuSalida)) { return [pscustomobject]@{ Ok = $false; Detalle = 'dovi_tool no pudo reescribir el área activa (L5); se deja como viene.' } }
+        if ((Get-HdzFotogramasRpu $rpuSalida) -ne (Get-HdzFotogramasRpu $rpuEntrada)) { return [pscustomobject]@{ Ok = $false; Detalle = 'el RPU con el área activa ajustada no conserva los fotogramas; se deja como viene.' } }
+        return [pscustomobject]@{ Ok = $true; Detalle = "Bandas negras (L5, arriba/abajo/izq./der.) ajustadas a la resolución del HDR10: $($antes -join ', ') → $($despues -join ', ') px." }
+    } finally {
+        Remove-Item -LiteralPath $json, $jsonEsc -Force -ErrorAction SilentlyContinue
+    }
+}
+
 # Fusiona capa Dolby Vision con base HDR10 vía dovi_tool
 function Invoke-FusionDolbyVision($archivoDV, $archivoHDR10) {
     Write-Host "`n[>>] Fusionando capa Dolby Vision con HDR10..." -ForegroundColor Cyan
@@ -2677,6 +2763,36 @@ function Invoke-FusionDolbyVision($archivoDV, $archivoHDR10) {
         Write-Host "   [!] ERROR: no se pudo extraer el RPU del archivo Dolby Vision." -ForegroundColor Red
         Remove-Item -LiteralPath $fRpu -Force -ErrorAction SilentlyContinue
         return $null
+    }
+    # ==== COMPROBACIÓN: ¿la capa DV encaja con la base HDR10? ====
+    # Antes de escribir la base (varios GB): la capa debe tener exactamente un RPU por fotograma de
+    # la base. Si las versiones son de montajes distintos (otro logo, otros créditos), dovi_tool
+    # inyectaría la capa desfasada sin avisar. Y si la versión DV tiene otra resolución (DV 1080p
+    # sobre HDR10 2160p), las bandas negras (L5, en píxeles) se escalan a la resolución de la base.
+    Set-ProgresoFusion 40 'Paso 1/3: comprobando que la capa Dolby Vision encaja con el HDR10…'
+    $encaje = Test-HdzEncajeDolbyVision $archivoDV.FullName $archivoHDR10.FullName $fRpu
+    if (-not $encaje.Ok) {
+        Write-Progress -Activity $actividad -Completed
+        Set-ProgresoGui2 -1
+        Write-Host "   [!] ERROR: $($encaje.Motivo)" -ForegroundColor Red
+        $global:hdzMotivoFalloFusion = $encaje.Motivo
+        Remove-Item -LiteralPath $fRpu -Force -ErrorAction SilentlyContinue
+        return $null
+    }
+    Write-Host "   -> La capa encaja: $($encaje.Fotogramas) fotogramas en las dos versiones." -ForegroundColor DarkGray
+    if ($encaje.Escala) {
+        $fRpuEsc = Join-Path $rutaCarpeta "metadata_p8_l5_$PID.rpu"
+        $l5 = Set-HdzAreaActivaEscalada $fRpu $fRpuEsc $encaje.EscalaX $encaje.EscalaY
+        if ($l5.Ok) {
+            Remove-Item -LiteralPath $fRpu -Force -ErrorAction SilentlyContinue
+            Move-Item -LiteralPath $fRpuEsc -Destination $fRpu -Force
+            Write-Host "   -> $($l5.Detalle)" -ForegroundColor DarkGray
+        } else {
+            Remove-Item -LiteralPath $fRpuEsc -Force -ErrorAction SilentlyContinue
+            Write-Host "   [!] Aviso: $($l5.Detalle)" -ForegroundColor DarkYellow
+        }
+    } elseif ($encaje.AvisoEscala) {
+        Write-Host "   [!] Aviso: $($encaje.AvisoEscala)" -ForegroundColor DarkYellow
     }
     Set-ProgresoFusion 40 'Paso 1/3 completado.'
 
@@ -5096,10 +5212,12 @@ foreach ($grupo in $grupos) {
         if ($global:remixActivo) { Assert-HdzRemixDurations $archivoPrincipal.FullName @($origenesPistas) }
 
         if ($esHibrido) {
+            $global:hdzMotivoFalloFusion = ''
             $resFusion = Invoke-FusionDolbyVision $archivoDV $archivoHDR10
-            if (-not $resFusion) { 
+            if (-not $resFusion) {
                 Write-Host "   Saltando este archivo para no detener la cadena..." -ForegroundColor Yellow
-                Add-Incidencia $global:archivoEnCurso "Fusión Dolby Vision falló. Archivo SALTADO (no procesado)."
+                $motivoFusion = if ($global:hdzMotivoFalloFusion) { " Motivo: $($global:hdzMotivoFalloFusion)" } else { '' }
+                Add-Incidencia $global:archivoEnCurso "Fusión Dolby Vision falló. Archivo SALTADO (no procesado).$motivoFusion"
                 continue 
             }
             $videoA_Muxear      = $resFusion.VideoFusionado

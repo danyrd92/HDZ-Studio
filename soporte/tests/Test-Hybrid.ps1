@@ -7,7 +7,7 @@ function Assert($condition,$message) { if(-not $condition) { throw $message } }
 $tokens=$null;$parseErrors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'HDZnew.ps1'),[ref]$tokens,[ref]$parseErrors)
 Assert ($parseErrors.Count -eq 0) 'Sintaxis del motor'
-foreach($name in @('Write-ProgresoGui','Set-ProgresoGui2','Set-ProgresoFusion','Invoke-ProcesoMonitorizado','Invoke-HdzRpuPipe','Invoke-FusionDolbyVision')) {
+foreach($name in @('Write-ProgresoGui','Set-ProgresoGui2','Set-ProgresoFusion','Invoke-ProcesoMonitorizado','Invoke-HdzRpuPipe','Invoke-FusionDolbyVision','Get-HdzFotogramasVideo','Get-HdzDimensionesVideo','Get-HdzFotogramasRpu','Test-HdzEncajeDolbyVision','Set-HdzAreaActivaEscalada')) {
     $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
     Invoke-Expression $fn.Extent.Text
 }
@@ -70,6 +70,42 @@ try {
         Write-Host "HYBRID_$($mode.ToUpper())_OK"
     }
 } finally { Set-Item Function:Invoke-HdzRpuPipe $realPipe }
+# Montajes distintos: la base HDR10 tiene menos fotogramas que la capa DV. No se fusiona, el
+# motivo dice cuántos fotogramas tiene cada una y no queda ningún temporal.
+$cortoBase=Join-Path $rutaCarpeta 'base corta.hevc'; $cortoMkv=Join-Path $rutaCarpeta 'Synthetic HDR10 corto.mkv'
+& ffmpeg -v error -f lavfi -i 'testsrc2=s=640x360:r=24:d=2' -vf 'format=yuv420p10le' -c:v libx265 -preset ultrafast -x265-params 'log-level=error' -an $cortoBase
+& mkvmerge -q -o $cortoMkv --default-duration '0:24fps' $cortoBase
+Assert ($LASTEXITCODE -eq 0) 'Fixture HDR10 corto'
+$global:hdzMotivoFalloFusion=''
+$mal=Invoke-FusionDolbyVision (Get-Item -LiteralPath $dvMkv) (Get-Item -LiteralPath $cortoMkv)
+Assert (-not $mal) 'Fusionó montajes con distinto número de fotogramas'
+Assert ($global:hdzMotivoFalloFusion -match '72 fotogramas' -and $global:hdzMotivoFalloFusion -match 'HDR10 48') "Motivo poco claro: $($global:hdzMotivoFalloFusion)"
+Assert (@(Get-ChildItem -LiteralPath $rutaCarpeta -File | Where-Object { $_.Name -match "_$PID\.(rpu|hevc)$" }).Count -eq 0) 'Temporales sobrantes tras rechazar la fusión'
+Write-Host 'HYBRID_FRAME_MISMATCH_OK'
+
+# DV a menor resolución (640x360) sobre HDR10 al doble (1280x720): las bandas L5 se escalan ×2.
+$l5Rpu=Join-Path $rutaCarpeta 'metadata l5.rpu'; $l5Dv=Join-Path $rutaCarpeta 'DV l5.hevc'; $l5DvMkv=Join-Path $rutaCarpeta 'Synthetic DV 360p.mkv'
+$grandeBase=Join-Path $rutaCarpeta 'base 720p.hevc'; $grandeMkv=Join-Path $rutaCarpeta 'Synthetic HDR10 720p.mkv'
+& dovi_tool generate -j (Join-Path $PSScriptRoot 'fixtures/hybrid-rpu-l5.json') -o $l5Rpu
+& dovi_tool inject-rpu --rpu-in $l5Rpu $base -o $l5Dv
+& mkvmerge -q -o $l5DvMkv --default-duration '0:24fps' $l5Dv
+& ffmpeg -v error -f lavfi -i 'testsrc2=s=1280x720:r=24:d=3' -vf 'noise=alls=30:allf=t,format=yuv420p10le' -c:v libx265 -preset ultrafast -crf 12 -x265-params 'pools=2:frame-threads=2:log-level=error:repeat-headers=1' -an $grandeBase
+& mkvmerge -q -o $grandeMkv --default-duration '0:24fps' $grandeBase
+Assert ($LASTEXITCODE -eq 0) 'Fixtures de resolución distinta'
+$escalado=Invoke-FusionDolbyVision (Get-Item -LiteralPath $l5DvMkv) (Get-Item -LiteralPath $grandeMkv)
+Assert ($escalado -and (Test-Path -LiteralPath $escalado.VideoFusionado)) 'Falló la fusión con resoluciones distintas'
+$l5Final=Join-Path $rutaCarpeta 'result-l5.rpu'
+& dovi_tool extract-rpu $escalado.VideoFusionado -o $l5Final
+$infoL5=(& dovi_tool info -i $l5Final -s | Out-String)
+Assert ($infoL5 -match 'Frames:\s*72' -and $infoL5 -match 'top=40, bottom=40, left=0, right=0') "Bandas no escaladas: $infoL5"
+Assert (-not (Test-Path -LiteralPath (Join-Path $rutaCarpeta "metadata_p8_l5_$PID.rpu"))) 'RPU escalado temporal sobrante'
+Assert (@(Get-ChildItem -LiteralPath $rutaCarpeta -File -Filter '*.json').Count -eq 0) 'Configuraciones L5 temporales sobrantes'
+Remove-Item -LiteralPath @($escalado.Borrables) -Force -ErrorAction SilentlyContinue
+# Misma resolución: el área activa no se toca (la fusión normal de arriba ya conserva el RPU idéntico).
+$enc=Test-HdzEncajeDolbyVision $dvMkv $hdrMkv $referenceRpu
+Assert ($enc.Ok -and -not $enc.Escala -and $enc.Fotogramas -eq 72) 'Encaje a misma resolución'
+Write-Host 'HYBRID_L5_SCALE_OK'
+
 # Fallos reales de entrada/DV: nunca éxito aparente ni herramientas huérfanas.
 Assert (-not (Invoke-HdzRpuPipe (Join-Path $rutaCarpeta 'missing.mkv') (Join-Path $rutaCarpeta 'bad.rpu') 3)) 'Entrada ausente aceptada'
 Assert (-not (Invoke-HdzRpuPipe $hdrMkv (Join-Path $rutaCarpeta 'no-dv.rpu') 3)) 'Vídeo sin DV aceptado'
