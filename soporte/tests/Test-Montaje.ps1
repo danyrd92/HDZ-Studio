@@ -8,7 +8,7 @@ $testRoot=Join-Path $env:TEMP ('hdz_test_montaje_'+[guid]::NewGuid().ToString('N
 [void][IO.Directory]::CreateDirectory($testRoot)
 $source=Join-Path $testRoot 'Synthetic.S01E01.mkv'
 $size=if($VideoFormat -eq '480i'){'720x480'}elseif($VideoFormat -eq '576i'){'720x576'}else{'160x90'}
-$encoder=if($VideoFormat -eq 'Tiny'){@('-c:v','libx264','-preset','ultrafast')}else{@('-c:v','mpeg2video','-flags','+ilme+ildct','-top','1')}
+$encoder=if($VideoFormat -eq 'Tiny'){@('-c:v','libx264','-preset','ultrafast')}else{@('-c:v','mpeg2video','-flags','+ilme+ildct','-vf','setfield=tff')}   # «-top 1» ya no existe en ffmpeg
 & (Join-Path $root 'bin/ffmpeg.exe') -v error -f lavfi -i "color=c=blue:s=${size}:r=24:d=2" -f lavfi -i 'sine=frequency=440:duration=2' -map 0:v -map 1:a @encoder -c:a aac -metadata:s:a:0 language=tha -shortest $source
 if($LASTEXITCODE -ne 0){throw 'No se pudo crear el vídeo de prueba'}
 $sourceHash=(Get-FileHash -LiteralPath $source).Hash

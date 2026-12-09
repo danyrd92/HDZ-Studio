@@ -45,7 +45,8 @@ try {
     foreach($fixture in $fixtures){
         $path=Join-Path $resolutionTestRoot ("Resolution.$($fixture[3]).mkv")
         $encode=@('-c:v','mpeg2video')
-        if($fixture[2]){$encode+=@('-flags','+ilme+ildct','-top','1')}
+        # setfield=tff y no «-top 1»: ffmpeg retiró esa opción del codificador a finales de 2026.
+        if($fixture[2]){$encode+=@('-flags','+ilme+ildct','-vf','setfield=tff')}
         & (Join-Path $resolutionAppRoot 'bin/ffmpeg.exe') -v error -f lavfi -i "color=c=blue:s=$($fixture[0])x$($fixture[1]):r=25:d=0.4" @encode $path
         Assert ($LASTEXITCODE -eq 0) 'Falló el fixture de resolución'
         $originalHash=(Get-FileHash -LiteralPath $path).Hash

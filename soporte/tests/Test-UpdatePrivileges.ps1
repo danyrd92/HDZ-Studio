@@ -24,7 +24,7 @@ $fixture=Join-Path $permissionTestRoot 'app personal';$install=Join-Path $fixtur
 foreach($dir in @($fixture,$install,$bin)){[void][IO.Directory]::CreateDirectory($dir)}
 foreach($name in @('Actualizar-HDZStudio.ps1','Instalar-HDZStudio.ps1')){Copy-Item -LiteralPath (Join-Path $permissionAppRoot ('instalacion/'+$name)) -Destination (Join-Path $install $name)}
 [IO.File]::WriteAllText((Join-Path $fixture 'HDZ-GUI.ps1'),'# fixture')
-$toolNames=@('ffmpeg.exe','ffprobe.exe','mkvmerge.exe','mkvextract.exe','mkvpropedit.exe','MediaInfo.exe','dovi_tool.exe','PowerShell-7.6.3-win-x64.msi')
+$toolNames=@('ffmpeg.exe','ffprobe.exe','mkvmerge.exe','mkvextract.exe','mkvpropedit.exe','MediaInfo.exe','dovi_tool.exe','PowerShell-7.6.11-win-x64.msi')
 $tools=@(foreach($name in $toolNames){$path=Join-Path $bin $name;[IO.File]::WriteAllText($path,'fixture, never executable');@{name=$name;sha256=(Get-FileHash -LiteralPath $path).Hash}})
 [IO.File]::WriteAllText((Join-Path $fixture 'tools.lock.json'),(@{version='fixture';files=$tools}|ConvertTo-Json -Depth 5))
 # Evitar que el fixture MSI pudiera ejecutarse en un equipo que no tiene el runtime.

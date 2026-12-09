@@ -59,7 +59,7 @@ $bin = Join-Path $appRoot "bin"
 $toolLockPath = Join-Path $appRoot 'tools.lock.json'
 if (-not (Test-Path -LiteralPath $toolLockPath)) { throw 'Falta tools.lock.json. Usa el instalador completo de HDZ Studio.' }
 $toolLock = Get-Content -LiteralPath $toolLockPath -Raw -Encoding UTF8 | ConvertFrom-Json
-foreach ($required in @('ffmpeg.exe','ffprobe.exe','mkvmerge.exe','mkvextract.exe','mkvpropedit.exe','MediaInfo.exe','dovi_tool.exe','PowerShell-7.6.3-win-x64.msi')) {
+foreach ($required in @('ffmpeg.exe','ffprobe.exe','mkvmerge.exe','mkvextract.exe','mkvpropedit.exe','MediaInfo.exe','dovi_tool.exe','PowerShell-7.6.11-win-x64.msi')) {
     if ($required -notin @($toolLock.files.name)) { throw "El paquete no declara $required. Instalación cancelada." }
 }
 foreach ($tool in $toolLock.files) {
@@ -93,7 +93,7 @@ function Get-HdzRuntimeInstallOptions([string]$Msi, [bool]$AlreadyAdmin) {
 }
 $pwshPath = RutaPwsh
 if (-not $pwshPath) {
-    $msi = Join-Path $bin 'PowerShell-7.6.3-win-x64.msi'
+    $msi = Join-Path $bin 'PowerShell-7.6.11-win-x64.msi'
     $principal=New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
     $runtimeOptions=Get-HdzRuntimeInstallOptions $msi ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
     $install = Start-Process @runtimeOptions
