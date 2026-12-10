@@ -53,7 +53,7 @@ try {
     # Ejecutar el bloque real de descubrimiento del motor, sin montar ningún vídeo.
     $engine=Get-Content -LiteralPath (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'HDZnew.ps1') -Raw
     $start=$engine.IndexOf('$todosLosArchivos = @(Get-ChildItem -Include')
-    $end=$engine.IndexOf('# Agrupamos archivos ignorando etiquetas',$start)
+    $end=$engine.IndexOf('# Agrupamos archivos para encontrar parejas',$start)
     Assert ($start -ge 0 -and $end -gt $start) 'No se encuentra el descubrimiento del motor'
     function Get-CfgGui($key){if($key -eq 'ArchivosSeleccionados'){return $script:engineSelection};if($key -eq 'ReprocesarHDZ'){throw 'El motor consulta la decisión retirada'}}
     $global:remixActivo=$false

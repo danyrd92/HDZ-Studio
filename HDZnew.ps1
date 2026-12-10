@@ -4599,11 +4599,10 @@ if ($cfgSeleccionGui) {
     }
 }
 
-# Agrupamos archivos ignorando etiquetas para encontrar híbridos
-# Agrupa archivos del mismo episodio quitando del nombre los marcadores que pueden diferir entre
-# las dos versiones del par DV+HDR10 (capa HDR, códec de audio, etiqueta Atmos, formato de plataforma).
-# Es case-insensitive y cubre las variaciones más comunes en releases de Apple TV, iTunes, Disney+, etc.
-$normalizadorAgrupacion = '(?i)[\._\s\-\(\)]+(Dolby[\._\s\-]Vision|DolbyVision|HDR10\+|HDR10|HDR|DV|2160p|1080p|UHD|WEB[\._\s\-]?DL|Apple[\._\s\-]?TV|iTunes|Disney\+?|Atmos|TrueHD|DTS[\._\s\-]?HD[\._\s\-]?MA|DTS[\._\s\-]?HD|DTS[\._\s\-]?X|DTS|E[\._\s\-]?AC[\._\s\-]?3|EAC3|AC3|DDP\+?|DD\+|DDP|DD|AAC|FLAC|MA|HRA)(?=[\._\s\-\(\)]|$)'
+# Agrupamos archivos para encontrar parejas híbridas DV + HDR10 (HDZ-Core, Get-HdzGruposVideo; la GUI
+# usa la misma función). Por defecto, mismo nombre sin los marcadores que difieren entre las dos
+# versiones (capa HDR, códec de audio, Atmos, plataforma). Con «Parejas híbridas con nombres
+# distintos» también por SxxEyy en series, o los dos vídeos de un lote de exactamente dos.
 # Modo de vídeo: MONTAJE (remux completo, lo de siempre) o TAL_CUAL (sin remux: se lee la información
 # del vídeo, se renombra con la norma HDZ y siguen capturas, torrent, pack y subida).
 $talCual = ("$(Get-CfgGui 'ModoVideo')".ToUpperInvariant() -eq "TAL_CUAL")
@@ -4612,7 +4611,19 @@ if ($talCual) {
     $grupos = @($todosLosArchivos | Group-Object FullName)
     Write-Host "[GUI] Modo SOLO RENOMBRAR: no se remuxa; cada vídeo se renombra y se prepara tal como está." -ForegroundColor Yellow
 } else {
-    $grupos = @($todosLosArchivos | Group-Object { ($_.BaseName -replace $normalizadorAgrupacion, "") -replace "\s+", " " })
+    $hibridosNombres = ([bool](Get-CfgGui 'HibridosNombresDistintos')) -and -not $global:remixActivo
+    $itemsGrupo = @(foreach ($f in $todosLosArchivos) {
+        $esDV = $false
+        if ($hibridosNombres) { $esDV = (((& ffprobe -v quiet -show_streams -select_streams v:0 "$($f.FullName)") -join "`n") -match 'dv_profile=') }
+        [PSCustomObject]@{ Nombre = $f.Name; EsDV = $esDV; Archivo = $f }
+    })
+    $mapaGrupos = Get-HdzGruposVideo $itemsGrupo $hibridosNombres
+    # Misma forma que Group-Object (Name / Count / Group), que es lo que espera el resto del motor.
+    $grupos = @(foreach ($k in $mapaGrupos.Keys) { $arch = @($mapaGrupos[$k] | ForEach-Object { $_.Archivo }); [PSCustomObject]@{ Name = $k; Count = $arch.Count; Group = $arch } })
+    if ($hibridosNombres) {
+        Write-Host "[GUI] Parejas híbridas con nombres distintos: activado (configuración)." -ForegroundColor DarkGray
+        foreach ($g in @($grupos | Where-Object { $_.Count -gt 1 })) { Write-Host "   Pareja: $(@($g.Group | ForEach-Object { $_.Name }) -join '  +  ')" -ForegroundColor DarkGray }
+    }
 }
 
 Write-Host "Detectados $($grupos.Count) archivo(s) para procesar." -ForegroundColor Green

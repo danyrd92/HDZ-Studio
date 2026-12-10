@@ -442,8 +442,7 @@ $plataformasGui = @("Sin plataforma (no indicar)","NF — Netflix","AMZN — Ama
 # Nuevos siempre AL FINAL: las pestañas guardan el formato por posición (FmtIdx).
 $formatosGui = @("UHDFull","BDFull","UHDRemux","BDRemux","UHDRip","BDRip","MHD","Remastered","DVDFull","BD25")
 
-# Mismo normalizador de agrupación que usa HDZnew.ps1 para detectar parejas híbridas
-$normalizadorAgrupacion = '(?i)[\._\s\-\(\)]+(Dolby[\._\s\-]Vision|DolbyVision|HDR10\+|HDR10|HDR|DV|2160p|1080p|UHD|WEB[\._\s\-]?DL|Apple[\._\s\-]?TV|iTunes|Disney\+?|Atmos|TrueHD|DTS[\._\s\-]?HD[\._\s\-]?MA|DTS[\._\s\-]?HD|DTS[\._\s\-]?X|DTS|E[\._\s\-]?AC[\._\s\-]?3|EAC3|AC3|DDP\+?|DD\+|DDP|DD|AAC|FLAC|MA|HRA)(?=[\._\s\-\(\)]|$)'
+# El normalizador de agrupación de parejas híbridas vive en HDZ-Core.ps1 (Get-HdzClaveAgrupacion).
 
 # =========================================================================
 # XAML
@@ -1153,6 +1152,16 @@ $xaml = @'
                 <TextBlock x:Name="lblModoTalCual" Style="{StaticResource D}" Foreground="{StaticResource WarnBrush}" Margin="0,16,0,0" Visibility="Collapsed"
                            Text="Se renombra el archivo ORIGINAL (no se hace copia). Si ya lo estás compartiendo en un cliente torrent, el cliente lo perderá. Las secciones de audio, subtítulos y remezcla no se usan en este modo."/>
               </StackPanel>
+            </Border>
+            <Border x:Name="cardHibridosNombres" Style="{StaticResource Card}" Visibility="Collapsed">
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel>
+                  <TextBlock Style="{StaticResource H}" Text="Parejas híbridas con nombres distintos"/>
+                  <TextBlock x:Name="lblHibridosNombres" Style="{StaticResource D}" Text="Busca la pareja DV + HDR10 aunque los nombres no coincidan."/>
+                </StackPanel>
+                <CheckBox x:Name="swHibridosNombres" Style="{StaticResource Switch}" Grid.Column="1" VerticalAlignment="Top" Margin="12,2,0,0"/>
+              </Grid>
             </Border>
             <Border x:Name="cardRemezcla" Style="{StaticResource Card}">
               <StackPanel>
@@ -2085,6 +2094,7 @@ public static extern void SetCurrentProcessExplicitAppUserModelID([System.Runtim
 # REFERENCIAS A CONTROLES
 # =========================================================================
 $refs = @("txtCarpeta","btnExaminar","btnElegirVideos","btnAnadirTemporada","lblResumen","panListado","imgLogo","panLogoTexto",
+          "cardHibridosNombres","lblHibridosNombres","swHibridosNombres",
           "swRemezcla","panRemezcla","panRemezclaCarpetas","btnRemezclaAdd","btnRemezclaSerieAdd","lblRemezclaInfo","panRemezclaInfo",
           "panRemezclaPistas","panRemezclaAudios","panRemezclaSubs",
           "btnSelTodos","btnSelNinguno","panProcesado","lblProcesado","btnQuitarProcesado",
@@ -2537,6 +2547,7 @@ function Actualizar-ModoVideo {
         if ($ui.swRemezcla -and $ui.swRemezcla.IsChecked) { $ui.swRemezcla.IsChecked = $false }
     }
     if ($ui.lblModoTalCual) { $ui.lblModoTalCual.Visibility = if ($tc) { "Visible" } else { "Collapsed" } }
+    if (Get-Command Actualizar-OpcionHibridosNombres -ErrorAction SilentlyContinue) { Actualizar-OpcionHibridosNombres $script:ultimoScan }
     if (Get-Command Actualizar-BotonesIniciar -ErrorAction SilentlyContinue) { Actualizar-BotonesIniciar }
 }
 Add-ChipGroup $ui.chModoVideo "modoVideo" @(
@@ -3717,6 +3728,24 @@ function Refrescar-Adaptacion {
     if (@($script:ultimoScan).Count -gt 0) { Aplicar-Analisis $script:ultimoScan }
 }
 
+# «Parejas híbridas con nombres distintos». En series empareja por SxxEyy; en películas solo con
+# exactamente dos vídeos (con tres o más el interruptor desaparece). No se guarda entre sesiones.
+$script:claveGrupoDe = @{}
+$script:hibridosNombresAplicable = $false
+function Actualizar-OpcionHibridosNombres($filas) {
+    $filas = @($filas | Where-Object { $_ })
+    $serie = [bool]@($filas | Where-Object { Get-HdzEpisodeKey "$($_.Nombre)" }).Count
+    $script:hibridosNombresAplicable = ("$(Get-ChipValor 'modoVideo')" -ne 'TAL_CUAL') -and -not ($ui.swRemezcla -and $ui.swRemezcla.IsChecked) -and (Test-HdzParejasNombresDistintosAplicable $filas)
+    if (-not $ui.cardHibridosNombres) { return }
+    $ui.cardHibridosNombres.Visibility = if ($script:hibridosNombresAplicable) { 'Visible' } else { 'Collapsed' }
+    $ui.lblHibridosNombres.Text = if ($serie) { 'Busca la pareja DV + HDR10 de cada capítulo por temporada y episodio (SxxEyy), aunque los títulos no coincidan.' } else { 'Une los dos vídeos como pareja DV + HDR10 aunque sus nombres no coincidan.' }
+}
+function Test-HibridosNombresActivo { return ($script:hibridosNombresAplicable -and $ui.swHibridosNombres -and [bool]$ui.swHibridosNombres.IsChecked) }
+function Get-ClaveGrupoGui($nombre) {
+    if ($script:claveGrupoDe.ContainsKey("$nombre")) { return $script:claveGrupoDe["$nombre"] }
+    return Get-HdzClaveAgrupacion "$nombre"
+}
+
 # Aplica el resultado del análisis: lista enriquecida (con casillas de selección)
 # + adaptación de tarjetas calculada SOLO sobre los archivos seleccionados.
 $script:gruposRender = $null   # $grupos del último análisis (para re-render de la lista por pestaña)
@@ -3959,13 +3988,13 @@ function Aplicar-Analisis($filas) {
     }
     $sel = @($filas | Where-Object { $script:seleccion[$_.Nombre] -ne $false })
 
-    # ---- agrupación (mismo criterio que el script) e híbridos ----
-    $grupos = [ordered]@{}
-    foreach ($f in $filas) {
-        $k = (([System.IO.Path]::GetFileNameWithoutExtension($f.Nombre) -replace $normalizadorAgrupacion, "") -replace "\s+", " ").Trim()
-        if (-not $grupos.Contains($k)) { $grupos[$k] = @() }
-        $grupos[$k] += $f
-    }
+    # ---- agrupación (HDZ-Core, la misma que el motor) e híbridos ----
+    Actualizar-OpcionHibridosNombres $filas
+    $flexHib = Test-HibridosNombresActivo
+    $grupos = Get-HdzGruposVideo $filas $flexHib
+    # Clave de grupo de cada archivo: la usan los demás agrupados de la GUI para no recalcularla.
+    $script:claveGrupoDe = @{}
+    foreach ($k in $grupos.Keys) { foreach ($f in @($grupos[$k])) { $script:claveGrupoDe["$($f.Nombre)"] = $k } }
     $clavesHibridas = @()
     foreach ($k in $grupos.Keys) {
         $g = $grupos[$k]
@@ -3986,7 +4015,7 @@ function Aplicar-Analisis($filas) {
     # Agrupación SOLO de los seleccionados (la adaptación de tarjetas se basa en esto)
     $gruposSel = [ordered]@{}
     foreach ($f in $sel) {
-        $k = (([System.IO.Path]::GetFileNameWithoutExtension($f.Nombre) -replace $normalizadorAgrupacion, "") -replace "\s+", " ").Trim()
+        $k = Get-ClaveGrupoGui $f.Nombre
         if (-not $gruposSel.Contains($k)) { $gruposSel[$k] = @() }
         $gruposSel[$k] += $f
     }
@@ -4511,7 +4540,7 @@ function Construir-Adaptacion($selScope) {
     $script:undRows = @()
     $gruposScope = [ordered]@{}
     foreach ($f in $selScope) {
-        $k = (([System.IO.Path]::GetFileNameWithoutExtension($f.Nombre) -replace $normalizadorAgrupacion, "") -replace "\s+", " ").Trim()
+        $k = Get-ClaveGrupoGui $f.Nombre
         if (-not $gruposScope.Contains($k)) { $gruposScope[$k] = @() }
         $gruposScope[$k] += $f
     }
@@ -5394,6 +5423,8 @@ function Add-FilaRemezcla($ruta, $archivo = "") {
     $script:remezclaCarpetas += [PSCustomObject]@{ Grid = $g; Ruta = "$ruta"; Archivo = $cmbArchivo; Video = $rb; Audio = $cbA; Subs = $cbS }
     Actualizar-PreviewRemezcla
 }
+$ui.swHibridosNombres.Add_Checked({ if (-not $script:construyendoLista) { Refrescar-Adaptacion } })
+$ui.swHibridosNombres.Add_Unchecked({ if (-not $script:construyendoLista) { Refrescar-Adaptacion } })
 $ui.swRemezcla.Add_Checked({
     $ui.panRemezcla.Visibility = "Visible"
     Actualizar-PreviewRemezcla
@@ -9043,6 +9074,7 @@ function Iniciar-Montaje($scope) {
     $v = Get-ChipValor "sufijo";       if ($null -ne $v) { $cfg.SufijoHDZ = $v }
     $v = Get-ChipValor "etqIdioma";    if ($null -ne $v) { $cfg.EtiquetaIdioma = "$v" }
     $v = Get-ChipValor "modoVideo";    if ($null -ne $v) { $cfg.ModoVideo = "$v" }
+    if (-not $remezclaOn -and (Test-HibridosNombresActivo)) { $cfg.HibridosNombresDistintos = $true }
     $v = Get-ChipValor "torrent";      if ($null -ne $v) { $cfg.ModoTorrent = $v }
     # La URL de anuncio y el nombre del pack se envían siempre que estén rellenos.
     if (-not [string]::IsNullOrWhiteSpace($ui.txtAnnounce.Text))   { $cfg.TorrentAnnounce   = $ui.txtAnnounce.Text.Trim() }

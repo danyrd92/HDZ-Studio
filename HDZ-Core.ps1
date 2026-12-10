@@ -165,6 +165,71 @@ function Test-HdzEpisodeMatch([string]$Left, [string]$Right) {
     return ($episodes -eq $Matches[2] -and ($season -eq 0 -or [int]$Matches[1] -eq 0))
 }
 
+# Agrupación de vídeos del lote (cada grupo = un MKV final; una pareja DV + HDR10 es un grupo).
+# La comparten la GUI y el motor para que ambos vean las mismas parejas.
+# Por defecto, mismo nombre quitando los marcadores que cambian entre las dos versiones (capa HDR,
+# códec de audio, Atmos, plataforma...).
+$script:hdzNormalizadorAgrupacion = '(?i)[\._\s\-\(\)]+(Dolby[\._\s\-]Vision|DolbyVision|HDR10\+|HDR10|HDR|DV|2160p|1080p|UHD|WEB[\._\s\-]?DL|Apple[\._\s\-]?TV|iTunes|Disney\+?|Atmos|TrueHD|DTS[\._\s\-]?HD[\._\s\-]?MA|DTS[\._\s\-]?HD|DTS[\._\s\-]?X|DTS|E[\._\s\-]?AC[\._\s\-]?3|EAC3|AC3|DDP\+?|DD\+|DDP|DD|AAC|FLAC|MA|HRA)(?=[\._\s\-\(\)]|$)'
+function Get-HdzClaveAgrupacion([string]$Nombre) {
+    $base = [IO.Path]::GetFileNameWithoutExtension($Nombre)
+    return ((($base -replace $script:hdzNormalizadorAgrupacion, '') -replace '\s+', ' ').Trim())
+}
+
+# ¿Tiene sentido ofrecer «parejas con nombres distintos»? En series (vídeos con SxxEyy) sí; en
+# películas solo con exactamente dos vídeos. Hace falta al menos un vídeo DV y otro sin DV sueltos.
+# $Items: objetos con Nombre (archivo) y EsDV (o Video.EsDV, como las filas del análisis de la GUI).
+function Get-HdzItemEsDV($Item) {
+    if ($null -ne $Item.EsDV) { return [bool]$Item.EsDV }
+    return [bool]($Item.Video -and $Item.Video.EsDV)
+}
+function Test-HdzParejasNombresDistintosAplicable([object[]]$Items) {
+    $items = @($Items | Where-Object { $_ })
+    $sueltos = @($items | Group-Object { Get-HdzClaveAgrupacion "$($_.Nombre)" } | Where-Object Count -eq 1 | ForEach-Object { $_.Group[0] })
+    if (-not @($sueltos | Where-Object { Get-HdzItemEsDV $_ }).Count -or -not @($sueltos | Where-Object { -not (Get-HdzItemEsDV $_) }).Count) { return $false }
+    if (@($items | Where-Object { Get-HdzEpisodeKey "$($_.Nombre)" }).Count) { return $true }
+    return ($items.Count -eq 2)
+}
+
+# Devuelve [ordered] clave -> @(items), en el orden de entrada. Con $NombresDistintos, los vídeos que
+# no tienen pareja por nombre se emparejan también así (siempre un DV con uno sin DV, y solo si no
+# hay ambigüedad):
+#   serie    -> mismo episodio (SxxEyy; E01 casa con SxxE01 como en la remezcla)
+#   película -> solo si el lote tiene exactamente dos vídeos
+function Get-HdzGruposVideo([object[]]$Items, [bool]$NombresDistintos = $false) {
+    $items = @($Items | Where-Object { $_ })
+    $grupos = [ordered]@{}
+    foreach ($it in $items) {
+        $k = Get-HdzClaveAgrupacion "$($it.Nombre)"
+        if (-not $grupos.Contains($k)) { $grupos[$k] = @() }
+        $grupos[$k] += $it
+    }
+    if (-not $NombresDistintos) { return $grupos }
+
+    $sueltos = @(foreach ($k in $grupos.Keys) { if (@($grupos[$k]).Count -eq 1) { [PSCustomObject]@{ Clave = $k; Item = $grupos[$k][0]; Ep = (Get-HdzEpisodeKey "$($grupos[$k][0].Nombre)") } } })
+    $dv  = @($sueltos | Where-Object { Get-HdzItemEsDV $_.Item })
+    $hdr = @($sueltos | Where-Object { -not (Get-HdzItemEsDV $_.Item) })
+    $uniones = @()
+    if (@($items | Where-Object { Get-HdzEpisodeKey "$($_.Nombre)" }).Count) {
+        foreach ($d in @($dv | Where-Object Ep)) {
+            $cand = @($hdr | Where-Object { $_.Ep -and (Test-HdzEpisodeMatch $d.Ep $_.Ep) })
+            if ($cand.Count -ne 1) { continue }
+            # La otra dirección también debe ser única: dos DV del mismo episodio no se reparten.
+            if (@($dv | Where-Object { $_.Ep -and (Test-HdzEpisodeMatch $_.Ep $cand[0].Ep) }).Count -ne 1) { continue }
+            $uniones += ,@($d, $cand[0])
+        }
+    } elseif ($items.Count -eq 2 -and $dv.Count -eq 1 -and $hdr.Count -eq 1) {
+        $uniones += ,@($dv[0], $hdr[0])
+    }
+    foreach ($u in $uniones) {
+        # Se queda la clave del que aparece primero, para no reordenar el lote.
+        $claves = @($grupos.Keys)
+        $primero, $segundo = if ($claves.IndexOf($u[0].Clave) -lt $claves.IndexOf($u[1].Clave)) { $u[0], $u[1] } else { $u[1], $u[0] }
+        $grupos[$primero.Clave] = @($grupos[$primero.Clave]) + @($grupos[$segundo.Clave])
+        $grupos.Remove($segundo.Clave)
+    }
+    return $grupos
+}
+
 function Assert-HdzFreeSpace([string]$Directory, [long]$RequiredBytes) {
     $full = [IO.Path]::GetFullPath($Directory)
     $driveRoot = [IO.Path]::GetPathRoot($full)
